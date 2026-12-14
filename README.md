@@ -13,6 +13,8 @@ No model weights are baked into the repo or Docker image—select the models you
 | **`ace`** | **ACE Music V1 Flash** (Text-to-Music) | `U4A16` LM + `BF16` DiT (`9` NFE) | `W8A16` LM + `16` NFE | `7.93 GiB` | `0.49×` RTF (`88.7 s` / 3 min song) |
 | **`yue2`** | **YuE2-3B** (Vocal & Instrumental Music) | `U4A16` AR + `BF16` NAR (`8` steps) | `W8A16` AR + `16` steps | `5.86 GiB` | `0.31–0.55×` RTF (`99.6 s` / 3 min song) |
 
+See **[`docs/BENCHMARKS.md`](docs/BENCHMARKS.md)** for full `gfx1151` baseline comparisons (vs. stock ROCm PyTorch and `audiocpp` Q8_0), quality parity metrics, and all-Hot vs. Cold eviction memory telemetry.
+
 ## Key Features
 
 - **Per-Model Hot / Cold Residency:** Pin interactive models (`sam31`, `breeze2`) **Hot** in GPU memory while keeping large music models (`ace`, `yue2`) **Cold**—loading on demand in `~1–2 s` from NVMe and auto-evicting back to **`~450 MiB` GTT** when idle.
