@@ -13,7 +13,13 @@ No model weights are baked into the repo or Docker image—select the models you
 | **`ace`** | **ACE Music V1 Flash** (Text-to-Music) | `U4A16` LM + `BF16` DiT (`9` NFE) | `W8A16` LM + `16` NFE | `7.93 GiB` | `0.49×` RTF (`88.7 s` / 3 min song) |
 | **`yue2`** | **YuE2-3B** (Vocal & Instrumental Music) | `U4A16` AR + `BF16` NAR (`8` steps) | `W8A16` AR + `16` steps | `5.86 GiB` | `0.31–0.55×` RTF (`99.6 s` / 3 min song) |
 
-See **[`docs/BENCHMARKS.md`](docs/BENCHMARKS.md)** for full `gfx1151` baseline comparisons (vs. stock ROCm PyTorch and `audiocpp` Q8_0), quality parity metrics, and all-Hot vs. Cold eviction memory telemetry.
+See **[`docs/BENCHMARKS.md`](docs/BENCHMARKS.md)** for full `gfx1151` baseline comparisons, quality parity metrics, and all-Hot vs. Cold eviction memory telemetry.
+
+### Kernel & Runtime Deep Dives
+- **[SAM 3.1 (`docs/models/sam31.md`)](docs/models/sam31.md)** — ConvRot `W4A4` `iu4` WMMA, fused epilogues, pre-RoPE FlashAttention, MIOpen-free FPN, HIP Graphs, 4K GPU crop post-processing
+- **[Breeze-TTS-2 (`docs/models/breeze2.md`)](docs/models/breeze2.md)** — CPU-resident `T5Gemma2` embeddings, `U4A16` CFG-fused `B=2` backbone, single-graph 15-step Hybrid Depth Decoder, MIOpen-free `FP16`/`FP32` vocoder, PCM streaming
+- **[ACE Music V1 Flash (`docs/models/ace.md`)](docs/models/ace.md)** — Looped `Qwen3.5-2B` Gated DeltaNet (`U4A16 g=32` + `F32` states), host-mmap text encoders, native `BF16` DiT (`9 NFE` AB3), pre-folded `EAR_VAE2`
+- **[YuE2-3B (`docs/models/yue2.md`)](docs/models/yue2.md)** — `U4A16` AR MoT + Split-K GQA HIP Graph, `hipBLASLt` BF16 WMMA batched NAR attention (`8-step` midpoint), pre-folded Oobleck 1D VAE
 
 ## Key Features
 
