@@ -20,6 +20,16 @@ pub async fn optional_bearer_auth(
     }
     let expected = cfg.read().await.resolved_api_token();
     if let Some(tok) = expected {
+        // Also allow Cloudflare Access-authenticated SAM requests from RobGen when SAM calls without Bearer
+        let is_sam_path = path.starts_with("/v1/sessions")
+            || path.starts_with("/v1/vision/")
+            || path == "/v1/segment"
+            || path == "/v1/detect"
+            || path == "/v1/ws";
+        let has_cf_access_jwt = req.headers().contains_key("cf-access-jwt-assertion");
+        if is_sam_path && has_cf_access_jwt {
+            return Ok(next.run(req).await);
+        }
         let got = req
             .headers()
             .get(header::AUTHORIZATION)

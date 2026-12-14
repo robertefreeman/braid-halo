@@ -42,9 +42,20 @@ pub struct MusicGenBody {
 
 pub async fn create_music_generation(
     State(st): State<AppState>,
+    headers: axum::http::HeaderMap,
     Json(body): Json<MusicGenBody>,
 ) -> Result<(StatusCode, Json<MusicJobRecord>), (StatusCode, Json<Value>)> {
-    let model_str = body.model.as_deref().unwrap_or("ace");
+    let host_default = headers
+        .get(axum::http::header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .map(|h| h.to_ascii_lowercase())
+        .unwrap_or_default();
+    let default_model = if host_default.starts_with("yue2.") {
+        "yue2"
+    } else {
+        "ace"
+    };
+    let model_str = body.model.as_deref().unwrap_or(default_model);
     let model_id = match ModelId::from_str_loose(model_str) {
         Some(ModelId::Ace) => ModelId::Ace,
         Some(ModelId::Yue2) => ModelId::Yue2,
@@ -192,6 +203,24 @@ pub async fn get_job(
         .cloned()
         .map(Json)
         .ok_or_else(|| (StatusCode::NOT_FOUND, Json(json!({ "error": "job not found" }))))
+}
+
+pub async fn delete_job(
+    State(st): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let mut map = st.jobs.lock().unwrap();
+    let Some(j) = map.get_mut(&id) else {
+        return Err((StatusCode::NOT_FOUND, Json(json!({ "error": "job not found" }))));
+    };
+    if j.status == "running" {
+        return Err((StatusCode::CONFLICT, Json(json!({ "error": "job already running" }))));
+    }
+    if j.status == "queued" {
+        j.status = "cancelled".to_string();
+        j.completed_at = Some(unix_now());
+    }
+    Ok(Json(json!({ "id": id, "status": j.status })))
 }
 
 pub async fn get_job_audio(

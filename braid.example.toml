@@ -13,8 +13,9 @@ max_concurrent_slots = 1
 max_queued_jobs = 16
 # Global idle timeout (seconds) for all "cold" models (overridable per model)
 default_evict_after_sec = 300
-# Optional GTT cap (GiB): auto-evict LRU idle cold models before loading a new one
-gtt_budget_gib = 24.0
+# Optional GTT cap (GiB): auto-evict LRU idle cold models before loading a new one.
+# Leave unset (commented out) when pinning all 4 models Hot (~19.5 GiB GTT total).
+# gtt_budget_gib = 32.0
 
 [models.sam31]
 enabled = true

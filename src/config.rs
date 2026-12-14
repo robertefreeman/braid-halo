@@ -127,7 +127,7 @@ impl Default for SchedulerConfig {
             max_concurrent_slots: 1,
             max_queued_jobs: 16,
             default_evict_after_sec: 300,
-            gtt_budget_gib: Some(24.0),
+            gtt_budget_gib: None,
         }
     }
 }

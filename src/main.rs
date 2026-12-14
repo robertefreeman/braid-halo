@@ -103,7 +103,10 @@ async fn main() {
         .route("/v1/audio/voices", get(routes::breeze2::list_voices))
         // ACE Music & YuE2 Music
         .route("/v1/music/generations", post(routes::music::create_music_generation))
-        .route("/v1/jobs/:id", get(routes::music::get_job))
+        .route(
+            "/v1/jobs/:id",
+            get(routes::music::get_job).delete(routes::music::delete_job),
+        )
         .route("/v1/jobs/:id/audio", get(routes::music::get_job_audio))
         .layer(middleware::from_fn_with_state(
             manager.config.clone(),
