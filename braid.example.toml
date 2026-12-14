@@ -1,0 +1,51 @@
+# braid-halo configuration (auto-created on first boot at /data/braid.toml)
+
+[server]
+host = "0.0.0.0"
+port = 8000
+data_dir = "/data"
+voices_dir = "/data/voices"
+# api_token = "" # Optional; or set BRAID_API_TOKEN / BRAID_API_TOKEN_FILE
+
+[scheduler]
+# Simultaneous active GPU render slots (1 = lowest peak GTT; 2+ allows overlap)
+max_concurrent_slots = 1
+max_queued_jobs = 16
+# Global idle timeout (seconds) for all "cold" models (overridable per model)
+default_evict_after_sec = 300
+# Optional GTT cap (GiB): auto-evict LRU idle cold models before loading a new one
+gtt_budget_gib = 24.0
+
+[models.sam31]
+enabled = true
+profile = "ms"          # "ms" (W4A4 ConvRot) | "hp" (Hybrid FP16 global)
+residency = "hot"       # "hot" (stay loaded) | "cold" (load on demand & evict)
+# evict_after_sec = 600 # Optional per-model override
+[models.sam31.limits]
+max_sessions = 4
+enable_pcs = true
+
+[models.breeze2]
+enabled = true
+profile = "ms"          # "ms" (Hybrid U4A16) | "hp" (W8A16)
+residency = "hot"
+[models.breeze2.limits]
+max_duration_sec = 120.0
+max_chars = 4000
+
+[models.ace]
+enabled = true
+profile = "ms"          # "ms" (U4A16 + 9 NFE) | "hp" (W8A16 + 16 NFE)
+residency = "cold"
+[models.ace.limits]
+max_duration_sec = 240.0
+default_steps = 9
+
+[models.yue2]
+enabled = true
+profile = "ms"          # "ms" (U4A16 + 8 NAR) | "hp" (W8A16 + 16 NAR)
+residency = "cold"
+[models.yue2.limits]
+max_duration_sec = 240.0
+default_steps = 8
+max_ctx = 8192

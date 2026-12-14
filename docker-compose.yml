@@ -1,0 +1,24 @@
+services:
+  braid-halo:
+    image: ghcr.io/robertefreeman/braid-halo:gfx1151
+    build: .
+    container_name: braid-halo
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    devices:
+      - /dev/kfd:/dev/kfd
+      - /dev/dri:/dev/dri
+    group_add:
+      - video
+      - render
+    shm_size: "1g"
+    environment:
+      - BRAID_DATA_DIR=/data
+      - BRAID_PORT=8000
+      # Optional: set a bearer token to protect API & admin endpoints
+      # - BRAID_API_TOKEN=change-me
+      # Optional: Hugging Face token for faster/authenticated downloads
+      # - HF_TOKEN=hf_...
+    volumes:
+      - ./data:/data

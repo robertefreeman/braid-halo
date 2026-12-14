@@ -1,0 +1,206 @@
+use crate::config::ModelId;
+use crate::engines::music::ace_pipeline::GenerationRequest;
+use crate::manager::LoadedEngine;
+use crate::scheduler::Priority;
+use crate::state::{AppState, MusicJobRecord};
+use axum::{
+    extract::{Path as AxumPath, State},
+    http::{header, StatusCode},
+    response::IntoResponse,
+    Json,
+};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use uuid::Uuid;
+
+fn unix_now() -> f64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(0.0)
+}
+
+#[derive(Deserialize)]
+pub struct MusicGenBody {
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub style: Option<String>,
+    #[serde(default)]
+    pub prompt: Option<String>,
+    #[serde(default)]
+    pub lyrics: Option<String>,
+    #[serde(default)]
+    pub duration_seconds: Option<f64>,
+    #[serde(default)]
+    pub duration: Option<f64>,
+    #[serde(default)]
+    pub seed: Option<u64>,
+    #[serde(default)]
+    pub generate_score: Option<bool>,
+}
+
+pub async fn create_music_generation(
+    State(st): State<AppState>,
+    Json(body): Json<MusicGenBody>,
+) -> Result<(StatusCode, Json<MusicJobRecord>), (StatusCode, Json<Value>)> {
+    let model_str = body.model.as_deref().unwrap_or("ace");
+    let model_id = match ModelId::from_str_loose(model_str) {
+        Some(ModelId::Ace) => ModelId::Ace,
+        Some(ModelId::Yue2) => ModelId::Yue2,
+        _ => {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": format!("unsupported music model '{model_str}' (use 'ace' or 'yue2')") })),
+            ));
+        }
+    };
+
+    let cfg = st.manager.config.read().await.clone();
+    let entry = cfg.model(model_id);
+    if !entry.enabled {
+        return Err((
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({ "error": format!("model '{model_id}' is disabled") })),
+        ));
+    }
+
+    let style = body.style.or(body.prompt).unwrap_or_default();
+    if style.trim().is_empty() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "style or prompt is required" })),
+        ));
+    }
+
+    let max_dur = entry.limits.max_duration_sec.unwrap_or(240.0);
+    let dur = body.duration_seconds.or(body.duration).unwrap_or(30.0);
+    if dur <= 0.0 || dur > max_dur {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": format!("duration_seconds must be in (0, {max_dur}]") })),
+        ));
+    }
+
+    let job_id = Uuid::new_v4().simple().to_string();
+    let rec = MusicJobRecord {
+        id: job_id.clone(),
+        job_id: job_id.clone(),
+        model: model_id.as_str().to_string(),
+        status: "queued".to_string(),
+        created_at: unix_now(),
+        completed_at: None,
+        status_url: format!("/v1/jobs/{job_id}"),
+        audio_url: format!("/v1/jobs/{job_id}/audio"),
+        metrics: None,
+        error: None,
+        wav: None,
+    };
+    st.jobs.lock().unwrap().insert(job_id.clone(), rec.clone());
+
+    let req = GenerationRequest {
+        style,
+        lyrics: body.lyrics.unwrap_or_default(),
+        duration_seconds: dur,
+        seed: body.seed.unwrap_or(42),
+        generate_score: body.generate_score.unwrap_or(true),
+    };
+
+    let st_bg = st.clone();
+    let jid_bg = job_id.clone();
+    tokio::spawn(async move {
+        let permit = match st_bg.scheduler.acquire(Priority::Normal).await {
+            Ok(p) => p,
+            Err(e) => {
+                if let Some(j) = st_bg.jobs.lock().unwrap().get_mut(&jid_bg) {
+                    j.status = "failed".to_string();
+                    j.error = Some(e);
+                    j.completed_at = Some(unix_now());
+                }
+                return;
+            }
+        };
+        if let Some(j) = st_bg.jobs.lock().unwrap().get_mut(&jid_bg) {
+            j.status = "running".to_string();
+        }
+        let guard = match st_bg.manager.acquire(model_id).await {
+            Ok(g) => g,
+            Err(e) => {
+                drop(permit);
+                if let Some(j) = st_bg.jobs.lock().unwrap().get_mut(&jid_bg) {
+                    j.status = "failed".to_string();
+                    j.error = Some(e);
+                    j.completed_at = Some(unix_now());
+                }
+                return;
+            }
+        };
+
+        let result = match &guard.engine {
+            LoadedEngine::Ace(arc) => {
+                let arc = arc.clone();
+                tokio::task::spawn_blocking(move || {
+                    let mut p = arc.lock().unwrap();
+                    p.generate(&req)
+                })
+                .await
+                .map_err(|e| format!("join: {e}"))
+                .and_then(|r| r)
+            }
+            LoadedEngine::Yue2(arc) => {
+                let arc = arc.clone();
+                tokio::task::spawn_blocking(move || {
+                    let mut p = arc.lock().unwrap();
+                    p.generate(&req)
+                })
+                .await
+                .map_err(|e| format!("join: {e}"))
+                .and_then(|r| r)
+            }
+            _ => Err("wrong engine type".to_string()),
+        };
+
+        drop(guard);
+        drop(permit);
+
+        let mut map = st_bg.jobs.lock().unwrap();
+        if let Some(j) = map.get_mut(&jid_bg) {
+            j.completed_at = Some(unix_now());
+            match result {
+                Ok((wav, metrics)) => {
+                    j.status = "succeeded".to_string();
+                    j.metrics = Some(metrics);
+                    j.wav = Some(wav);
+                }
+                Err(e) => {
+                    j.status = "failed".to_string();
+                    j.error = Some(e);
+                }
+            }
+        }
+    });
+
+    Ok((StatusCode::ACCEPTED, Json(rec)))
+}
+
+pub async fn get_job(
+    State(st): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<MusicJobRecord>, (StatusCode, Json<Value>)> {
+    let map = st.jobs.lock().unwrap();
+    map.get(&id)
+        .cloned()
+        .map(Json)
+        .ok_or_else(|| (StatusCode::NOT_FOUND, Json(json!({ "error": "job not found" }))))
+}
+
+pub async fn get_job_audio(
+    State(st): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> impl IntoResponse {
+    let map = st.jobs.lock().unwrap();
+    match map.get(&id).and_then(|j| j.wav.clone()) {
+        Some(wav) => (StatusCode::OK, [(header::CONTENT_TYPE, "audio/wav")], wav).into_response(),
+        None => (StatusCode::NOT_FOUND, Json(json!({ "error": "audio not ready" }))).into_response(),
+    }
+}

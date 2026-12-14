@@ -1,0 +1,31 @@
+[package]
+name = "braid-halo"
+version = "0.1.0"
+edition = "2021"
+build = "build.rs"
+description = "Unified AMD Strix Halo (gfx1151) custom HIP + Rust inference server for SAM 3.1, Breeze-TTS-2, ACE Music V1 Flash, and YuE2-3B"
+license = "Apache-2.0"
+
+[dependencies]
+axum = { version = "0.7", features = ["ws", "multipart"] }
+base64 = "0.22"
+bytes = "1"
+fancy-regex = "0.14"
+futures-util = "0.3"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+rand = "0.8"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream", "json"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokenizers = { version = "0.21", default-features = false, features = ["fancy-regex"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "fs", "signal"] }
+tokio-stream = "0.1"
+toml = "0.8"
+tower-http = { version = "0.6", features = ["cors", "limit"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+uuid = { version = "1", features = ["v4"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"

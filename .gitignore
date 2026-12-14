@@ -1,0 +1,10 @@
+target/
+data/
+*.o
+*.a
+*.safetensors
+*.bin
+*.wav
+*.pcm
+.DS_Store
+*.token
