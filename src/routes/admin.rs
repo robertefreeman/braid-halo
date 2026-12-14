@@ -52,10 +52,16 @@ pub async fn list_models(State(st): State<AppState>) -> Json<Value> {
 pub async fn admin_status(State(st): State<AppState>) -> Json<Value> {
     let models = st.manager.status_views().await;
     let cfg = st.manager.config.read().await.clone();
+    let auth_enabled = cfg.resolved_api_token().is_some();
+    let auth_managed_by_env = cfg.token_managed_by_env();
     let mem = read_system_memory();
     Json(json!({
         "engine": "braid-halo",
         "version": env!("CARGO_PKG_VERSION"),
+        "auth": {
+            "enabled": auth_enabled,
+            "managed_by_env": auth_managed_by_env,
+        },
         "memory": mem,
         "scheduler": st.scheduler.stats(),
         "config": cfg,

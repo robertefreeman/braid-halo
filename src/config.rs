@@ -377,4 +377,21 @@ impl BraidConfig {
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
     }
+
+    /// True if the active bearer token is locked by env (`BRAID_API_TOKEN` / `BRAID_API_TOKEN_FILE`)
+    pub fn token_managed_by_env(&self) -> bool {
+        if let Ok(path) = std::env::var("BRAID_API_TOKEN_FILE") {
+            if let Ok(t) = std::fs::read_to_string(&path) {
+                if !t.trim().is_empty() {
+                    return true;
+                }
+            }
+        }
+        if let Ok(t) = std::env::var("BRAID_API_TOKEN") {
+            if !t.trim().is_empty() {
+                return true;
+            }
+        }
+        false
+    }
 }

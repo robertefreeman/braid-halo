@@ -47,12 +47,18 @@
 <body>
 <header>
   <h1>braid-halo <span>AMD Strix Halo (gfx1151) Unified Inference</span></h1>
-  <div class="token-bar">
-    <input id="apiToken" type="password" placeholder="Optional Bearer Token" style="width:190px"/>
-    <button class="primary" onclick="saveConfig()">Save &amp; Apply Config</button>
-  </div>
-</header>
-<main>
+    <div class="token-bar">
+      <input id="apiToken" type="password" placeholder="Bearer Token (if auth enabled)" style="width:210px"/>
+      <button class="primary" onclick="saveConfig()">Save &amp; Apply Config</button>
+    </div>
+  </header>
+  <main>
+    <div id="authBanner" class="panel" style="display:none;border-color:var(--warn);background:#1b1710">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
+        <div><strong>Authentication required:</strong> Paste your Bearer Token in the top-right box to unlock the dashboard (saved locally in this browser).</div>
+        <button class="primary" onclick="document.getElementById('apiToken').focus()">Enter Token</button>
+      </div>
+    </div>
   <section class="stats">
     <div class="stat"><div class="label">GPU GTT Memory</div><div class="val" id="gttVal">—</div><div class="sub" id="gttSub"></div></div>
     <div class="stat"><div class="label">Host Available RAM</div><div class="val" id="ramVal">—</div><div class="sub" id="ramSub"></div></div>
@@ -75,6 +81,19 @@
       <label>GTT Auto-Evict Budget (GiB, blank=unlimited)
         <input id="gttBudget" type="number" step="0.5" min="4" max="128" placeholder="Unlimited"/>
       </label>
+    </div>
+  </section>
+
+  <section class="panel">
+    <h2>API Authentication <span id="authStatusBadge" class="badge">OFF (Open)</span></h2>
+    <div class="grid-form" style="align-items:end">
+      <label style="grid-column:span 2">API Bearer Token <span id="authHint" style="color:var(--muted);font-weight:400">(blank = auth disabled by default; saved in braid.toml)</span>
+        <input id="cfgApiToken" type="text" placeholder="Leave blank to disable authentication, or paste / generate a token"/>
+      </label>
+      <div class="actions">
+        <button type="button" id="genTokenBtn" onclick="generateToken()">Generate Random Token</button>
+        <button type="button" id="clearTokenBtn" class="danger" onclick="clearToken()">Disable Auth</button>
+      </div>
     </div>
   </section>
 
@@ -105,7 +124,12 @@ function toast(msg) {
 async function fetchStatus() {
   try {
     const r = await fetch('/v1/admin/status', { headers: headers() });
-    if (!r.ok) { toast('Auth or API error: HTTP ' + r.status); return; }
+    if (r.status === 401) {
+      document.getElementById('authBanner').style.display = 'block';
+      return;
+    }
+    if (!r.ok) { toast('API error: HTTP ' + r.status); return; }
+    document.getElementById('authBanner').style.display = 'none';
     const d = await r.json();
     document.getElementById('gttVal').textContent = `${d.memory.gtt_used_gib} / ${d.memory.gtt_total_gib} GiB`;
     document.getElementById('gttSub').textContent = `Process CPU RSS: ${d.memory.proc_rss_mib} MiB`;
@@ -116,17 +140,46 @@ async function fetchStatus() {
     const loadedCount = d.models.filter(m => m.loaded).length;
     document.getElementById('loadedVal').textContent = `${loadedCount} / ${d.models.length}`;
 
+    const authBadge = document.getElementById('authStatusBadge');
+    const authEnabled = d.auth && d.auth.enabled;
+    const envManaged = d.auth && d.auth.managed_by_env;
+    authBadge.textContent = envManaged ? 'ON (Managed by ENV / Secret File)' : authEnabled ? 'ON (Configured in braid.toml)' : 'OFF (Open)';
+    authBadge.className = 'badge ' + (authEnabled ? 'good' : '');
+
     if (!dirty) {
       currentConfig = d.config;
       document.getElementById('maxSlots').value = d.config.scheduler.max_concurrent_slots;
       document.getElementById('maxQueued').value = d.config.scheduler.max_queued_jobs;
       document.getElementById('defaultEvict').value = d.config.scheduler.default_evict_after_sec;
       document.getElementById('gttBudget').value = d.config.scheduler.gtt_budget_gib ?? '';
+      const tokEl = document.getElementById('cfgApiToken');
+      tokEl.value = d.config.server.api_token ?? '';
+      tokEl.disabled = !!envManaged;
+      document.getElementById('genTokenBtn').disabled = !!envManaged;
+      document.getElementById('clearTokenBtn').disabled = !!envManaged;
+      if (envManaged) {
+        tokEl.placeholder = 'Locked by BRAID_API_TOKEN / BRAID_API_TOKEN_FILE env';
+      }
       renderModels(d.models, d.config);
     } else {
       updateBadgesOnly(d.models);
     }
   } catch (e) { console.error(e); }
+}
+
+function generateToken() {
+  const bytes = new Uint8Array(32);
+  crypto.getRandomValues(bytes);
+  const hex = Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
+  document.getElementById('cfgApiToken').value = hex;
+  dirty = true;
+  toast('Generated new token — click Save & Apply Config to activate');
+}
+
+function clearToken() {
+  document.getElementById('cfgApiToken').value = '';
+  dirty = true;
+  toast('Token cleared — click Save & Apply Config to disable auth');
 }
 
 function renderModels(models, cfg) {
@@ -232,6 +285,11 @@ async function saveConfig() {
   cfg.scheduler.default_evict_after_sec = parseInt(document.getElementById('defaultEvict').value, 10) || 300;
   const gb = document.getElementById('gttBudget').value.trim();
   cfg.scheduler.gtt_budget_gib = gb ? parseFloat(gb) : null;
+  const tokEl = document.getElementById('cfgApiToken');
+  if (!tokEl.disabled) {
+    const newTok = tokEl.value.trim();
+    cfg.server.api_token = newTok || null;
+  }
 
   document.querySelectorAll('[data-m]').forEach(el => {
     const m = el.dataset.m;
@@ -250,7 +308,17 @@ async function saveConfig() {
   });
 
   const r = await fetch('/v1/admin/config', { method: 'PUT', headers: headers(), body: JSON.stringify(cfg) });
-  if (r.ok) { dirty = false; toast('Configuration saved & applied'); fetchStatus(); }
+  if (r.ok) {
+    if (!tokEl.disabled) {
+      const nt = cfg.server.api_token || '';
+      document.getElementById('apiToken').value = nt;
+      if (nt) localStorage.setItem('braid_api_token', nt);
+      else localStorage.removeItem('braid_api_token');
+    }
+    dirty = false;
+    toast('Configuration saved & applied');
+    fetchStatus();
+  }
   else { toast('Save failed: HTTP ' + r.status); }
 }
 
@@ -261,7 +329,15 @@ async function modelAction(id, action) {
   else { toast(`Error: ${j.error || r.status}`); }
 }
 
-['maxSlots','maxQueued','defaultEvict','gttBudget'].forEach(id =>
+const savedTok = localStorage.getItem('braid_api_token');
+if (savedTok) document.getElementById('apiToken').value = savedTok;
+document.getElementById('apiToken').addEventListener('input', (e) => {
+  const v = e.target.value.trim();
+  if (v) localStorage.setItem('braid_api_token', v);
+  else localStorage.removeItem('braid_api_token');
+  fetchStatus();
+});
+['maxSlots','maxQueued','defaultEvict','gttBudget','cfgApiToken'].forEach(id =>
   document.getElementById(id).addEventListener('change', () => dirty = true)
 );
 fetchStatus();
