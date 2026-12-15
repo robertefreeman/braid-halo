@@ -50,7 +50,7 @@ If one token remains before the last, it runs alone without the vocabulary head.
 - **Custom Bidirectional GDN & FlashAttention:**
   - `gdn_scan_lds32k_kernel` executes the forward/reverse Gated DeltaNet scans in 32 KB LDS per workgroup (paired with `reverse_rows_bf16_kernel` / `reverse_rows_f32_kernel`).
   - `bidir_gqa_flash_attn_kernel` and `refiner_cross_attn_kernel` handle full bidirectional GQA and text cross-attention without materializing `O(T²)` attention matrices.
-- **Solver schedule:** `steps` counts intervals. The [AB3 solver](../../kernels/music/dit_engine.hip) makes one extra network evaluation at the first midpoint. The matched `ms` benchmark used `steps = 9`, or 10 evaluations per window. The earlier 9-evaluation quality result used `steps = 8`.
+- **Solver schedule:** `steps` counts intervals. The [AB3 solver](../../kernels/music/dit_engine.hip) makes one extra network evaluation at the first midpoint. The `ms` timing run used `steps = 9` (10 evaluations per window). The separate quality check used `steps = 8` (9 evaluations).
 
 ### 4. Pre-Folded MIOpen-Free `EAR_VAE2` Decoder (`audio_decoder.hip`)
 - Folds spectral `weight_norm` into `FP16` convolution weights offline (`ace_decoder_fp16.safetensors`, `346 MB`).
@@ -58,6 +58,12 @@ If one token remains before the last, it runs alone without the vocabulary head.
 
 ## Results on `gfx1151`
 
-For the 180 s vocal, median time to WAV fell from 89.32 s to 79.54 s with the direct decoder, then to 78.28 s with paired prefill and final-token scoring. These are instrumented comparisons, not times from the clean release build.
+The original baseline is `audiocpp` Q8_0 (`ggml/HIP`). Each Max-Speed (`ms`) result is one warm request, from submission to WAV retrieval, with the model already loaded. The 30 s instrumental took 17.88 s on a cold start including model loading.
 
-See [warm generation times](../BENCHMARKS.md#warm-generation-time) for all three tracks, release checks, audio differences and the earlier 8-bit baselines.
+| Workload | Original baseline | Current `braid-halo` |
+|---|---:|---:|
+| 30 s instrumental | 74.11 s | **13.80 s** |
+| 60 s vocal | 172.28 s | **26.74 s** |
+| 180 s vocal | 526.81 s | **78.30 s** |
+
+See [the ACE benchmarks](../BENCHMARKS.md#warm-generation-time) for High-Precision timings, audio checks and test conditions.

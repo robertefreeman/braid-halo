@@ -62,10 +62,24 @@ Autoregressive speech synthesis is strictly LPDDR5X-8000 memory-bandwidth bound 
 
 ## Summary Results (`gfx1151`)
 
-| Metric | `audiocpp` Q8_0 (2 containers) | `braid-halo` (`breeze2` `hp`) | `braid-halo` (`breeze2` `ms`) |
-|---|---:|---:|---:|
-| Short saved voice (~6 s) | `1.07×` RT (`4.93 s`) | `1.47×` RT (`3.98 s`) | **`1.92×` RT (`3.58 s`)** |
-| Voice design CFG (~10 s) | `1.20×` RT (`9.47 s`) | `1.66×` RT (`6.74 s`) | **`2.04×` RT (`4.34 s`)** |
-| Long saved voice (~58 s) | `1.14×` RT (`51.30 s`) | `1.57×` RT (`32.07 s`) | **`2.08×` RT (`27.11 s`)** |
-| Streaming PCM TTFA | *(unsupported)* | `407 ms` | **`324 – 338 ms`** |
-| Live GPU GTT | `4.19 GiB` | `4.26 GiB` | **`3.58 GiB`** |
+The original baseline is `audiocpp` Q8_0 (`ggml/HIP`). It used separate adapter and engine containers.
+
+### Max-Speed (`ms`, hybrid U4A16)
+
+| Workload | Original baseline | Current `braid-halo` |
+|---|---:|---:|
+| Saved voice (~6 s) | 4.93 s | **3.58 s** |
+| Voice design (~10 s) | 9.47 s | **4.34 s** |
+| Saved voice (~58 s) | 51.30 s | **27.11 s** |
+| Streaming: time to first audio | Not supported | **324–338 ms** |
+
+### High-Precision (`hp`, W8A16)
+
+| Workload | Original baseline | Current `braid-halo` |
+|---|---:|---:|
+| Saved voice (~6 s) | 4.93 s | **3.98 s** |
+| Voice design (~10 s) | 9.47 s | **6.74 s** |
+| Saved voice (~58 s) | 51.30 s | **32.07 s** |
+| Streaming: time to first audio | Not supported | **407 ms** |
+
+Streaming measures the time until the first 24 kHz PCM audio arrives, not the duration of the entire request. The baseline used 4.19 GiB of GPU GTT. Braid used 3.58 GiB for `ms` and 4.26 GiB for `hp`.
