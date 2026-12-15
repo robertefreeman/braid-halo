@@ -61,16 +61,18 @@ pub async fn admin_status(State(st): State<AppState>) -> Json<Value> {
         "auth": {
             "enabled": auth_enabled,
             "managed_by_env": auth_managed_by_env,
+            // Whether a token is stored in braid.toml. The token itself is never sent to clients.
+            "file_token_set": cfg.file_token_set(),
         },
         "memory": mem,
         "scheduler": st.scheduler.stats(),
-        "config": cfg,
+        "config": cfg.redacted(),
         "models": models,
     }))
 }
 
 pub async fn admin_get_config(State(st): State<AppState>) -> Json<BraidConfig> {
-    Json(st.manager.config.read().await.clone())
+    Json(st.manager.config.read().await.redacted())
 }
 
 pub async fn admin_put_config(
@@ -78,9 +80,14 @@ pub async fn admin_put_config(
     Json(mut new_cfg): Json<BraidConfig>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     new_cfg.ensure_all_models();
-    // Preserve server bind/data_dir/token if client omitted or left unchanged
+    // Preserve server bind/data_dir and the bearer token if the client omitted them (see BraidConfig::merge_token).
     {
         let cur = st.manager.config.read().await;
+        new_cfg.server.api_token = BraidConfig::merge_token(
+            cur.server.api_token.clone(),
+            cur.token_managed_by_env(),
+            new_cfg.server.api_token.as_deref(),
+        );
         if new_cfg.server.host.is_empty() {
             new_cfg.server.host = cur.server.host.clone();
         }
@@ -128,7 +135,7 @@ pub async fn admin_put_config(
         }
     }
 
-    Ok(Json(json!({ "ok": true, "config": new_cfg })))
+    Ok(Json(json!({ "ok": true, "config": new_cfg.redacted() })))
 }
 
 pub async fn admin_model_action(

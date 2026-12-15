@@ -151,10 +151,10 @@ details[open]>summary{margin-bottom:10px}
     <div class="panel">
       <h3>Server token</h3>
       <label class="fld"><span class="lbl">Token clients must send</span>
-        <div class="inl"><input id="cfgApiToken" type="password" autocomplete="off" placeholder="Blank = auth off" data-kind="str" data-null/>
+        <div class="inl"><input id="cfgApiToken" type="password" autocomplete="off" placeholder="No token set — auth is off" data-kind="tok"/>
         <button type="button" class="btn ghost" data-reveal="cfgApiToken" aria-pressed="false">Show</button>
         <button type="button" class="btn ghost" data-copy="cfgApiToken">Copy</button></div>
-        <small>Saved in braid.toml when you Save &amp; apply.</small></label>
+        <small id="tokHint">Saved in braid.toml when you Save &amp; apply.</small></label>
       <div class="actions" style="margin-top:10px">
         <button type="button" class="btn" id="genTokenBtn">Generate new token</button>
         <button type="button" class="btn danger" id="clearTokenBtn">Disable auth</button>
@@ -207,6 +207,8 @@ function read(f){
   const e=f.el;
   if(f.kind==='bool')return e.checked;
   if(f.kind==='seg'){const c=e.querySelector('input:checked');return c?c.value:f.base}
+  /* server token: the server never sends it, so null = keep stored, '' = clear (auth off), text = replace */
+  if(f.kind==='tok')return e._clear?'':(e.value.trim()||null);
   const s=e.value.trim();
   if(f.kind==='str')return s===''&&f.nul?null:s;
   if(s==='')return f.nul?null:f.base;
@@ -242,6 +244,15 @@ function renderStats(d){
   const n=d.models.filter(x=>x.loaded).length;$('modelsSub').textContent=`${n} of ${d.models.length} loaded · weights download from Hugging Face on demand.`;
   const a=d.auth||{},b=$('authStatusBadge');
   b.textContent=a.managed_by_env?'✓ On · set by environment':a.enabled?'✓ On · braid.toml':'○ Off · open access';b.className='chip'+(a.enabled?' good':'');
+  tokUi(a);
+}
+function tokUi(a){
+  const e=$('cfgApiToken'),h=$('tokHint');if(!a)return;
+  const [ph,hint]=a.managed_by_env?['Locked by BRAID_API_TOKEN / BRAID_API_TOKEN_FILE','Set by the environment — change it there.']
+    :e._clear?['Auth will be turned off','Auth will be turned off when you Save & apply.']
+    :a.file_token_set?['Token set — type a new one to replace it','The server never shows its token. Type a new one (or Generate) to replace it.']
+    :['No token set — auth is off','No token: anyone on the network can call the API. Generate one to turn auth on.'];
+  e.placeholder=ph;h.textContent=hint;
 }
 const seg=(id,key,lbl,cur,opts,help)=>`<div class="fld"><span class="lbl" id="l-${id}-${key}">${lbl}</span><div class="seg" role="radiogroup" aria-labelledby="l-${id}-${key}" data-path="models.${id}.${key}" data-kind="seg">${opts.map(([v,t])=>`<label><input type="radio" name="${id}-${key}" value="${v}"${cur===v?' checked':''}><span>${t}</span></label>`).join('')}</div><small>${help}</small></div>`;
 const num=(path,lbl,val,o={})=>`<label class="fld"><span class="lbl">${lbl}</span><input type="number" inputmode="decimal" data-path="${path}" data-kind="${o.kind||'int'}"${o.nul?' data-null':''}${o.min!=null?` min="${o.min}"`:''}${o.max!=null?` max="${o.max}"`:''} step="${o.step||1}" value="${val==null?'':esc(val)}" placeholder="${esc(o.ph||'')}"/>${o.help?`<small>${o.help}</small>`:''}</label>`;
@@ -276,7 +287,7 @@ function applyConfig(d){
   const env=!!(d.auth&&d.auth.managed_by_env);
   for(const [id,p] of [['maxSlots','scheduler.max_concurrent_slots'],['maxQueued','scheduler.max_queued_jobs'],['defaultEvict','scheduler.default_evict_after_sec'],['gttBudget','scheduler.gtt_budget_gib'],['cfgApiToken','server.api_token']]){
     const e=$(id);e.dataset.path=p;e.value=getPath(cfg,p)??'';
-    if(id==='cfgApiToken'){e.disabled=env;e.type='password';e.placeholder=env?'Locked by BRAID_API_TOKEN / BRAID_API_TOKEN_FILE':'Blank = auth off'}
+    if(id==='cfgApiToken'){e.disabled=env;e.type='password';e._clear=false;tokUi(d.auth)}
     reg(e);
   }
   for(const b of ['genTokenBtn','clearTokenBtn'])$(b).disabled=env;
@@ -341,7 +352,9 @@ async function save(){
     const r=await api('/v1/admin/config',{method:'PUT',body:JSON.stringify(out)});
     if(!r.ok){const j=await r.json().catch(()=>({}));throw new Error(j.error||'HTTP '+r.status)}
     const j=await r.json();
-    if(F.has('server.api_token')){setKey(out.server.api_token||'');$('browserKey').value=getKey()}
+    /* browser key follows the server token only when this save set or cleared it; null = token untouched */
+    const tk=F.has('server.api_token')?out.server.api_token:null;
+    if(tk!==null){setKey(tk);$('browserKey').value=getKey()}
     status.config=j.config||out;applyConfig(status);toast('Configuration saved and applied');fetchStatus();
   }catch(e){const b=$('barErr');b.textContent='Save failed: '+e.message+' — your changes are kept. Try again.';b.hidden=false;toast('Save failed: '+e.message,'err')}
   finally{saving=false;refreshBar()}
@@ -365,8 +378,9 @@ $('modelsGrid').addEventListener('click',e=>{
 });
 $('saveBtn').addEventListener('click',save);
 $('discardBtn').addEventListener('click',()=>{applyConfig(status);toast('Changes discarded')});
-$('genTokenBtn').addEventListener('click',()=>{const a=new Uint8Array(32);crypto.getRandomValues(a);const t=$('cfgApiToken');t.value=[...a].map(x=>x.toString(16).padStart(2,'0')).join('');t.type='text';t.dispatchEvent(new Event('input',{bubbles:true}));toast('New token generated — Save & apply to activate it')});
-$('clearTokenBtn').addEventListener('click',()=>{const t=$('cfgApiToken');t.value='';t.dispatchEvent(new Event('input',{bubbles:true}));toast('Token cleared — Save & apply to turn auth off')});
+$('genTokenBtn').addEventListener('click',()=>{const a=new Uint8Array(32);crypto.getRandomValues(a);const t=$('cfgApiToken');t._clear=false;t.value=[...a].map(x=>x.toString(16).padStart(2,'0')).join('');t.type='text';tokUi(status.auth);t.dispatchEvent(new Event('input',{bubbles:true}));toast('New token generated — Save & apply to activate it')});
+$('clearTokenBtn').addEventListener('click',()=>{const t=$('cfgApiToken');t.value='';t._clear=true;tokUi(status.auth);t.dispatchEvent(new Event('input',{bubbles:true}));toast('Auth will be turned off — Save & apply to confirm')});
+$('cfgApiToken').addEventListener('input',e=>{if(e.isTrusted&&e.target.value){e.target._clear=false;tokUi(status.auth)}});
 $('forgetKey').addEventListener('click',()=>{setKey('');$('browserKey').value='';fetchStatus()});
 let kt=0;$('browserKey').addEventListener('input',e=>{setKey(e.target.value);clearTimeout(kt);kt=setTimeout(fetchStatus,400)});
 $('lockForm').addEventListener('submit',e=>{e.preventDefault();setKey($('lockKey').value);$('browserKey').value=getKey();fetchStatus()});

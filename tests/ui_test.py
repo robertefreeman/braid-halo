@@ -39,7 +39,17 @@ def check(name, ok, extra=""):
     results.append(ok); print(("PASS " if ok else "FAIL ") + name + (f"  [{extra}]" if extra and not ok else ""))
 
 class Stub:
-    def __init__(self): self.s = fresh(); self.token = "secret"; self.puts = []; self.posts = []; self.fail_put = False; self.polls = 0
+    """Mirrors the real server: status/config never contain the token; PUT merges it (BraidConfig::merge_token)."""
+    def __init__(self):
+        self.s = fresh(); self.stored = "secret"; self.env = False; self.env_token = None
+        self.puts = []; self.posts = []; self.fail_put = False; self.polls = 0
+        self.s["config"]["server"]["api_token"] = None
+    @property
+    def token(self): return self.env_token if self.env else self.stored
+    def view(self):
+        v = json.loads(json.dumps(self.s)); v["config"]["server"]["api_token"] = None
+        v["auth"].update(enabled=bool(self.token), managed_by_env=self.env, file_token_set=bool(self.stored))
+        return v
     def handle(self, route):
         req = route.request; url = req.url; path = url.split("braid.test", 1)[1] if "braid.test" in url else url
         if path == "/":
@@ -48,13 +58,16 @@ class Stub:
         if self.token and auth != f"Bearer {self.token}":
             return route.fulfill(status=401, body="")
         if path == "/v1/admin/status" and req.method == "GET":
-            self.polls += 1; return route.fulfill(status=200, content_type="application/json", body=json.dumps(self.s))
+            self.polls += 1; return route.fulfill(status=200, content_type="application/json", body=json.dumps(self.view()))
         if path == "/v1/admin/config" and req.method == "PUT":
             body = json.loads(req.post_data)
             if self.fail_put: return route.fulfill(status=500, content_type="application/json", body=json.dumps({"error": "disk full"}))
-            self.puts.append(body); self.s["config"] = body
-            self.token = body["server"].get("api_token") or None
-            self.s["auth"]["enabled"] = bool(self.token)
+            self.puts.append(copy.deepcopy(body))
+            inc = body["server"].get("api_token")
+            if not self.env:
+                if inc is not None: self.stored = inc.strip() or None
+            body["server"]["api_token"] = None
+            self.s["config"] = body
             return route.fulfill(status=200, content_type="application/json", body=json.dumps({"ok": True, "config": body}))
         if path.startswith("/v1/admin/models/") and req.method == "POST":
             self.posts.append(path); mid, act = path.split("/")[-2:]
@@ -109,15 +122,18 @@ with sync_playwright() as p:
     check("clean state picks up server drift", pg.input_value("#maxQueued") == "32", pg.input_value("#maxQueued"))
     st.s["config"]["scheduler"]["max_queued_jobs"] = 16
 
-    # 3. save payload fidelity
+    # 3. save payload fidelity (token untouched => api_token null => server keeps the stored one)
     pg.wait_for_timeout(3400)
     pg.locator("#card-ace input[value=hot]").check(force=True); pg.fill("#gttBudget", "64"); pg.click("#card-ace summary"); pg.fill("#card-ace input[data-path='models.ace.limits.default_steps']", "10")
     pg.click("#saveBtn"); pg.wait_for_timeout(500)
     sent = st.puts[-1] if st.puts else {}
-    exp = copy.deepcopy(fresh()["config"]); exp["models"]["ace"]["residency"] = "hot"; exp["scheduler"]["gtt_budget_gib"] = 64.0; exp["models"]["ace"]["limits"]["default_steps"] = 10
+    exp = copy.deepcopy(fresh()["config"]); exp["server"]["api_token"] = None; exp["models"]["ace"]["residency"] = "hot"; exp["scheduler"]["gtt_budget_gib"] = 64.0; exp["models"]["ace"]["limits"]["default_steps"] = 10
     check("PUT body = original config + 3 edits only", sent == exp, json.dumps(sent)[:300] if sent != exp else "")
     check("unchanged nulls preserved", sent.get("models", {}).get("sam31", {}).get("evict_after_sec", 0) is None and sent.get("models", {}).get("yue2", {}).get("limits", {}).get("max_ctx") == 8192)
+    check("saving other settings does not touch the stored token", st.stored == "secret" and pg.evaluate("localStorage.getItem('braid_api_token')") == "secret")
     check("bar hides after save", pg.locator("#savebar").is_hidden())
+    check("token field is empty (server never sends it)", pg.input_value("#cfgApiToken") == "" and "Token set" in (pg.get_attribute("#cfgApiToken", "placeholder") or ""), pg.get_attribute("#cfgApiToken", "placeholder"))
+    check("no token anywhere in the status payload", "secret" not in json.dumps(st.view()))
 
     # 4. evict needs confirmation
     st.posts.clear(); pg.click("#card-sam31 [data-act=evict]")
@@ -132,11 +148,35 @@ with sync_playwright() as p:
     # 5. token generation, masked + save re-keys browser
     pg.click("#genTokenBtn")
     check("generated token is 64 hex", len(pg.input_value("#cfgApiToken")) == 64)
+    gen = pg.input_value("#cfgApiToken")
     pg.click("#saveBtn"); pg.wait_for_timeout(600)
     newk = st.puts[-1]["server"]["api_token"]
+    check("PUT carries the new token; server stored it", newk == gen and st.stored == gen)
     check("browser key follows new token", pg.evaluate("localStorage.getItem('braid_api_token')") == newk and pg.locator("#cfgApiToken").get_attribute("type") == "password")
+    check("field cleared again after save (token not echoed back)", pg.input_value("#cfgApiToken") == "")
     pg.wait_for_timeout(3400)
     check("still unlocked after rotation", pg.locator("#lock").is_hidden())
+
+    # 5b. typing a replacement token
+    pg.fill("#cfgApiToken", "hand-typed-token-1"); pg.click("#saveBtn"); pg.wait_for_timeout(600)
+    check("typed token replaces the stored one", st.stored == "hand-typed-token-1" and pg.evaluate("localStorage.getItem('braid_api_token')") == "hand-typed-token-1")
+    pg.wait_for_timeout(3400)
+
+    # 5c. Disable auth: sends "" (not null), server clears, browser key forgotten, page stays usable
+    pg.click("#clearTokenBtn")
+    check("Disable auth marks a pending change and explains it", pg.locator("#dirtyN").inner_text() == "1 unsaved change" and "turned off" in pg.locator("#tokHint").inner_text(), pg.locator("#tokHint").inner_text())
+    pg.click("#saveBtn"); pg.wait_for_timeout(600)
+    check("Disable auth sends empty string and clears the token", st.puts[-1]["server"]["api_token"] == "" and st.stored is None)
+    check("browser key forgotten", pg.evaluate("localStorage.getItem('braid_api_token')") in (None, ""))
+    pg.wait_for_timeout(3400)
+    check("auth off: badge says open access, no unlock dialog", "Off" in pg.locator("#authStatusBadge").inner_text() and pg.locator("#lock").is_hidden(), pg.locator("#authStatusBadge").inner_text())
+    check("auth off: hint warns the API is open", "anyone" in pg.locator("#tokHint").inner_text().lower(), pg.locator("#tokHint").inner_text())
+    pg.click("#genTokenBtn"); pg.click("#clearTokenBtn")
+    check("Disable after Generate drops the generated token", pg.input_value("#cfgApiToken") == "")
+    pg.click("#genTokenBtn")
+    check("Generate after Disable cancels the pending disable", "turned off" not in pg.locator("#tokHint").inner_text() and len(pg.input_value("#cfgApiToken")) == 64)
+    pg.click("#discardBtn")
+    st.stored = "secret"; pg.evaluate("localStorage.setItem('braid_api_token','secret')"); pg.wait_for_timeout(3400)
 
     # 6. save failure keeps edits
     st.fail_put = True; pg.fill("#maxSlots", "3"); pg.click("#saveBtn"); pg.wait_for_timeout(400)
@@ -171,15 +211,28 @@ with sync_playwright() as p:
     check("offline shows retrying state", "Offline" in pg.locator("#live").inner_text(), pg.locator("#live").inner_text())
     ctx.close()
 
-    # 10. production shape: token managed by env/secret file (config.server.api_token is null)
-    st = Stub(); st.s["auth"]["managed_by_env"] = True; st.s["config"]["server"]["api_token"] = None
+    # 10. production shape: token managed by env/secret file
+    st = Stub(); st.env = True; st.env_token = "secret"; st.stored = None
     ctx, pg, errs = open_page(b, st, 1000, 800)
     check("env-managed: token field + buttons disabled", pg.locator("#cfgApiToken").is_disabled() and pg.locator("#genTokenBtn").is_disabled() and pg.locator("#clearTokenBtn").is_disabled())
     check("env-managed: badge says set by environment", "environment" in pg.locator("#authStatusBadge").inner_text())
+    check("env-managed: hint says change it in the environment", "environment" in pg.locator("#tokHint").inner_text())
     pg.fill("#maxSlots", "2"); pg.click("#saveBtn"); pg.wait_for_timeout(500)
     body = st.puts[-1] if st.puts else {}
-    check("env-managed: save leaves api_token null and browser key intact", body.get("server", {}).get("api_token", 1) is None and pg.evaluate("localStorage.getItem('braid_api_token')") == "secret")
+    check("env-managed: save sends api_token null and keeps browser key", body.get("server", {}).get("api_token", 1) is None and pg.evaluate("localStorage.getItem('braid_api_token')") == "secret")
     check("env-managed: no JS errors", not errs, "; ".join(errs[:3]))
+    ctx.close()
+
+    # 11. no token configured at all: auth off, hint explains, Generate then save turns auth on
+    st = Stub(); st.stored = None
+    ctx, pg, errs = open_page(b, st, 1000, 800, key=None)
+    check("no token: dashboard opens without unlock", pg.locator("#lock").is_hidden() and pg.locator(".card").count() == 4)
+    check("no token: placeholder says auth is off", "auth is off" in (pg.get_attribute("#cfgApiToken", "placeholder") or ""))
+    pg.click("#genTokenBtn"); gen = pg.input_value("#cfgApiToken"); pg.click("#saveBtn"); pg.wait_for_timeout(700)
+    check("Generate+save turns auth on and logs this browser in", st.stored == gen and pg.evaluate("localStorage.getItem('braid_api_token')") == gen)
+    pg.wait_for_timeout(3400)
+    check("no token: still unlocked after turning auth on", pg.locator("#lock").is_hidden() and "On" in pg.locator("#authStatusBadge").inner_text())
+    check("no token: no JS errors", not errs, "; ".join(errs[:3]))
     ctx.close(); b.close()
 
 print(f"\n{sum(results)}/{len(results)} passed"); sys.exit(0 if all(results) else 1)

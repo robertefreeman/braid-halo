@@ -378,6 +378,35 @@ impl BraidConfig {
             .filter(|s| !s.is_empty())
     }
 
+    /// Copy that is safe to send to a client: the bearer token never leaves the server.
+    pub fn redacted(&self) -> Self {
+        let mut c = self.clone();
+        c.server.api_token = None;
+        c
+    }
+
+    /// Token to store after a client PUT. Clients never receive the token, so they cannot echo it back:
+    /// `None` keeps the stored one, a blank string clears it, anything else replaces it.
+    /// When the token is locked by env, the stored value is always kept.
+    pub fn merge_token(stored: Option<String>, env_managed: bool, incoming: Option<&str>) -> Option<String> {
+        if env_managed {
+            return stored;
+        }
+        match incoming.map(str::trim) {
+            None => stored,
+            Some("") => None,
+            Some(t) => Some(t.to_string()),
+        }
+    }
+
+    /// True if a non-empty token is stored in braid.toml (says nothing about env-managed tokens).
+    pub fn file_token_set(&self) -> bool {
+        self.server
+            .api_token
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty())
+    }
+
     /// True if the active bearer token is locked by env (`BRAID_API_TOKEN` / `BRAID_API_TOKEN_FILE`)
     pub fn token_managed_by_env(&self) -> bool {
         if let Ok(path) = std::env::var("BRAID_API_TOKEN_FILE") {
@@ -393,5 +422,55 @@ impl BraidConfig {
             }
         }
         false
+    }
+}
+
+#[cfg(test)]
+mod token_tests {
+    use super::*;
+
+    fn s(v: &str) -> Option<String> {
+        Some(v.to_string())
+    }
+
+    #[test]
+    fn redacted_drops_only_the_token() {
+        let mut c = BraidConfig::default();
+        c.server.api_token = s("secret");
+        c.scheduler.max_queued_jobs = 7;
+        let r = c.redacted();
+        assert_eq!(r.server.api_token, None);
+        assert_eq!(r.scheduler.max_queued_jobs, 7);
+        assert_eq!(r.server.port, c.server.port);
+        assert_eq!(c.server.api_token, s("secret")); // original untouched
+        let json = serde_json::to_string(&r).unwrap();
+        assert!(!json.contains("secret"));
+    }
+
+    #[test]
+    fn file_token_set_ignores_blank() {
+        let mut c = BraidConfig::default();
+        assert!(!c.file_token_set());
+        c.server.api_token = s("  ");
+        assert!(!c.file_token_set());
+        c.server.api_token = s("abc");
+        assert!(c.file_token_set());
+    }
+
+    #[test]
+    fn merge_token_rules() {
+        // missing keeps stored
+        assert_eq!(BraidConfig::merge_token(s("old"), false, None), s("old"));
+        assert_eq!(BraidConfig::merge_token(None, false, None), None);
+        // blank clears
+        assert_eq!(BraidConfig::merge_token(s("old"), false, Some("")), None);
+        assert_eq!(BraidConfig::merge_token(s("old"), false, Some("   ")), None);
+        // value replaces (trimmed)
+        assert_eq!(BraidConfig::merge_token(s("old"), false, Some(" new ")), s("new"));
+        assert_eq!(BraidConfig::merge_token(None, false, Some("new")), s("new"));
+        // env-managed: client can neither set nor clear
+        assert_eq!(BraidConfig::merge_token(s("old"), true, Some("new")), s("old"));
+        assert_eq!(BraidConfig::merge_token(s("old"), true, Some("")), s("old"));
+        assert_eq!(BraidConfig::merge_token(None, true, Some("new")), None);
     }
 }
