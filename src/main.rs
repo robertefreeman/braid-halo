@@ -26,8 +26,39 @@ use std::sync::Arc;
 use tower_http::cors::{Any, CorsLayer};
 use tracing_subscriber::EnvFilter;
 
-#[tokio::main]
-async fn main() {
+fn run_healthcheck() -> ! {
+    use std::io::{Read, Write};
+    use std::net::TcpStream;
+    use std::time::Duration;
+
+    let port = std::env::var("BRAID_PORT").unwrap_or_else(|_| "8000".to_string());
+    let addr = format!("127.0.0.1:{port}");
+    let ok = TcpStream::connect(&addr)
+        .and_then(|mut stream| {
+            stream.set_read_timeout(Some(Duration::from_secs(3)))?;
+            stream.set_write_timeout(Some(Duration::from_secs(3)))?;
+            stream.write_all(b"GET /health/live HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n")?;
+            let mut buf = [0u8; 512];
+            let n = stream.read(&mut buf)?;
+            let resp = std::str::from_utf8(&buf[..n]).unwrap_or("");
+            Ok(resp.contains("200") && resp.contains("ok"))
+        })
+        .unwrap_or(false);
+    std::process::exit(if ok { 0 } else { 1 });
+}
+
+fn main() {
+    if std::env::args().any(|a| a == "--healthcheck") {
+        run_healthcheck();
+    }
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("build tokio runtime")
+        .block_on(async_main());
+}
+
+async fn async_main() {
     tracing_subscriber::fmt()
         .with_env_filter(
             EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("braid_halo=info")),

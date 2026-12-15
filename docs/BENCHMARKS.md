@@ -11,7 +11,7 @@ Hardware: **AMD Ryzen AI MAX+ 395 / Radeon 8060S** (`gfx1151`, ROCm `10.2.0`), w
 | **Idle (all models Cold / evicted)** | **`454 MiB`** | `~180 MiB` | — | Auto-evicted after `default_evict_after_sec` |
 | **All 4 Models Hot simultaneously (`ms`)** | **`18.92 GiB`** | **`618 MiB`** | `0 ms` (resident) | `sam31` + `breeze2` + `ace` + `yue2` all loaded, zero eviction |
 | **Previous 4 Separate Containers** | `19.43 GiB` | `~870 MiB` | — | 4 separate ROCm contexts, 4 ports, no shared GPU scheduler |
-| **Docker Image Size** | **`319 MB`** | — | — | Self-contained minimal `gfx1151` ROCm 10.2 runtime (`librocroller` stubbed, zero weights/PyTorch/MIOpen) |
+| **Docker Image Size** | **`232 MB`** | — | — | `FROM scratch` minimal `gfx1151` ROCm 10.2 runtime (`librocroller` stubbed, native `--healthcheck`, zero OS/PyTorch/MIOpen) |
 
 ---
 
