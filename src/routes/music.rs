@@ -2,7 +2,7 @@ use crate::config::ModelId;
 use crate::engines::music::ace_pipeline::GenerationRequest;
 use crate::manager::LoadedEngine;
 use crate::scheduler::Priority;
-use crate::state::{AppState, MusicJobRecord};
+use crate::state::{unix_now, AppState, MusicJobRecord};
 use axum::{
     extract::{Path as AxumPath, State},
     http::{header, StatusCode},
@@ -12,13 +12,6 @@ use axum::{
 use serde::Deserialize;
 use serde_json::{json, Value};
 use uuid::Uuid;
-
-fn unix_now() -> f64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs_f64())
-        .unwrap_or(0.0)
-}
 
 #[derive(Deserialize)]
 pub struct MusicGenBody {
@@ -106,8 +99,9 @@ pub async fn create_music_generation(
         metrics: None,
         error: None,
         wav: None,
+        legacy_sfx: false,
     };
-    st.jobs.lock().unwrap().insert(job_id.clone(), rec.clone());
+    st.insert_job(rec.clone());
 
     let req = GenerationRequest {
         style,
@@ -131,7 +125,12 @@ pub async fn create_music_generation(
                 return;
             }
         };
-        if let Some(j) = st_bg.jobs.lock().unwrap().get_mut(&jid_bg) {
+        {
+            let mut jobs = st_bg.jobs.lock().unwrap();
+            let Some(j) = jobs.get_mut(&jid_bg) else { return };
+            if j.status == "cancelled" {
+                return;
+            }
             j.status = "running".to_string();
         }
         let guard = match st_bg.manager.acquire(model_id).await {
@@ -180,7 +179,7 @@ pub async fn create_music_generation(
             match result {
                 Ok((wav, metrics)) => {
                     j.status = "succeeded".to_string();
-                    j.metrics = Some(metrics);
+                    j.metrics = serde_json::to_value(&metrics).ok();
                     j.wav = Some(wav);
                 }
                 Err(e) => {
@@ -194,17 +193,24 @@ pub async fn create_music_generation(
     Ok((StatusCode::ACCEPTED, Json(rec)))
 }
 
+fn legacy_err(status: StatusCode, detail: String) -> (StatusCode, Json<Value>) {
+    (status, Json(json!({ "detail": detail })))
+}
+
+/// GET /v1/jobs/{id}. Sound-effect jobs answer in the retired `audio-sfx` shape; music jobs keep the braid shape.
 pub async fn get_job(
     State(st): State<AppState>,
     AxumPath(id): AxumPath<String>,
-) -> Result<Json<MusicJobRecord>, (StatusCode, Json<Value>)> {
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let map = st.jobs.lock().unwrap();
-    map.get(&id)
-        .cloned()
-        .map(Json)
-        .ok_or_else(|| (StatusCode::NOT_FOUND, Json(json!({ "error": "job not found" }))))
+    match map.get(&id) {
+        Some(j) if j.legacy_sfx => Ok(Json(j.legacy_view())),
+        Some(j) => Ok(Json(serde_json::to_value(j).unwrap_or(Value::Null))),
+        None => Err((StatusCode::NOT_FOUND, Json(json!({ "error": "job not found" })))),
+    }
 }
 
+/// DELETE /v1/jobs/{id}. Legacy (sound-effect) jobs: only queued jobs cancel, anything else is 409 with `detail`.
 pub async fn delete_job(
     State(st): State<AppState>,
     AxumPath(id): AxumPath<String>,
@@ -213,6 +219,16 @@ pub async fn delete_job(
     let Some(j) = map.get_mut(&id) else {
         return Err((StatusCode::NOT_FOUND, Json(json!({ "error": "job not found" }))));
     };
+    if j.legacy_sfx {
+        if j.status == "queued" {
+            j.status = "cancelled".to_string();
+            j.completed_at = Some(unix_now());
+        }
+        if j.status != "cancelled" {
+            return Err(legacy_err(StatusCode::CONFLICT, format!("job is {}; only queued jobs can be canceled", j.status)));
+        }
+        return Ok(Json(json!({ "id": id, "status": "cancelled" })));
+    }
     if j.status == "running" {
         return Err((StatusCode::CONFLICT, Json(json!({ "error": "job already running" }))));
     }
@@ -228,8 +244,12 @@ pub async fn get_job_audio(
     AxumPath(id): AxumPath<String>,
 ) -> impl IntoResponse {
     let map = st.jobs.lock().unwrap();
-    match map.get(&id).and_then(|j| j.wav.clone()) {
-        Some(wav) => (StatusCode::OK, [(header::CONTENT_TYPE, "audio/wav")], wav).into_response(),
+    let Some(j) = map.get(&id) else {
+        return (StatusCode::NOT_FOUND, Json(json!({ "error": "job not found" }))).into_response();
+    };
+    match &j.wav {
+        Some(wav) => (StatusCode::OK, [(header::CONTENT_TYPE, "audio/wav")], wav.clone()).into_response(),
+        None if j.legacy_sfx => legacy_err(StatusCode::CONFLICT, format!("job is {}; audio is not available", j.status)).into_response(),
         None => (StatusCode::NOT_FOUND, Json(json!({ "error": "audio not ready" }))).into_response(),
     }
 }

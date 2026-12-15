@@ -89,6 +89,7 @@ async fn async_main() {
 
     // Spawn background idle eviction reaper
     manager.clone().spawn_eviction_reaper();
+    app_state.spawn_job_reaper();
 
     // Boot enabled `hot` models asynchronously so Web UI & /health/live come up immediately
     let boot_mgr = manager.clone();
@@ -139,6 +140,8 @@ async fn async_main() {
             get(routes::music::get_job).delete(routes::music::delete_job),
         )
         .route("/v1/jobs/:id/audio", get(routes::music::get_job_audio))
+        // Stable Audio 3 Small-SFX sound effects (same async job contract as music)
+        .route("/v1/audio/sound-effects", post(routes::sfx::create_sound_effect))
         .layer(middleware::from_fn_with_state(
             manager.config.clone(),
             optional_bearer_auth,

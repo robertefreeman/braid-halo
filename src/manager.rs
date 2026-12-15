@@ -6,6 +6,7 @@ use crate::engines::breeze2::voices::VoiceStore;
 use crate::engines::music::ace_pipeline::AcePipeline;
 use crate::engines::music::yue2_pipeline::Yue2Pipeline;
 use crate::engines::sam31::session::GpuRuntime as SamRuntime;
+use crate::engines::sfx::pipeline::SfxPipeline;
 use serde::Serialize;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -25,6 +26,7 @@ pub enum LoadedEngine {
     Breeze2(Arc<StdMutex<LoadedBreeze>>),
     Ace(Arc<StdMutex<AcePipeline>>),
     Yue2(Arc<StdMutex<Yue2Pipeline>>),
+    Sfx(Arc<StdMutex<SfxPipeline>>),
 }
 
 struct SlotState {
@@ -95,6 +97,7 @@ impl LoadedEngine {
             LoadedEngine::Breeze2(a) => LoadedEngine::Breeze2(a.clone()),
             LoadedEngine::Ace(a) => LoadedEngine::Ace(a.clone()),
             LoadedEngine::Yue2(a) => LoadedEngine::Yue2(a.clone()),
+            LoadedEngine::Sfx(a) => LoadedEngine::Sfx(a.clone()),
         }
     }
 }
@@ -338,6 +341,7 @@ impl ModelManager {
         self.enforce_gtt_budget(id, cat.est_gtt_gib, &cfg).await;
 
         let voices_dir = PathBuf::from(&cfg.server.voices_dir);
+        let data_dir = PathBuf::from(&cfg.server.data_dir);
         let limits = entry.limits.clone();
         let profile = entry.profile;
         let load_res = tokio::task::spawn_blocking(move || -> Result<LoadedEngine, String> {
@@ -374,6 +378,12 @@ impl ModelManager {
                     let max_ctx = limits.max_ctx;
                     let pipe = Yue2Pipeline::load_with_opts(&dir, steps, max_ctx)?;
                     Ok(LoadedEngine::Yue2(Arc::new(StdMutex::new(pipe))))
+                }
+                ModelId::Sfx => {
+                    let steps = limits.default_steps;
+                    let tune_cache = data_dir.join("cache").join("sfx-gemm-tune.bin");
+                    let pipe = SfxPipeline::load(&dir, steps, Some(&tune_cache))?;
+                    Ok(LoadedEngine::Sfx(Arc::new(StdMutex::new(pipe))))
                 }
             }
         })

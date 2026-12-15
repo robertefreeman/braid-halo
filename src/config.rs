@@ -9,10 +9,11 @@ pub enum ModelId {
     Breeze2,
     Ace,
     Yue2,
+    Sfx,
 }
 
 impl ModelId {
-    pub const ALL: [ModelId; 4] = [ModelId::Sam31, ModelId::Breeze2, ModelId::Ace, ModelId::Yue2];
+    pub const ALL: [ModelId; 5] = [ModelId::Sam31, ModelId::Breeze2, ModelId::Ace, ModelId::Yue2, ModelId::Sfx];
 
     pub fn as_str(&self) -> &'static str {
         match self {
@@ -20,6 +21,7 @@ impl ModelId {
             ModelId::Breeze2 => "breeze2",
             ModelId::Ace => "ace",
             ModelId::Yue2 => "yue2",
+            ModelId::Sfx => "sfx",
         }
     }
 
@@ -31,12 +33,13 @@ impl ModelId {
             }
             "ace" | "ace-music" | "ace-music-v1-flash" | "ace-ms" | "ace-hp" => Some(ModelId::Ace),
             "yue2" | "yue2-3b" | "yue2-ms" | "yue2-hp" => Some(ModelId::Yue2),
+            "sfx" | "sa3" | "sound-effects" | "stable-audio-3-small-sfx" => Some(ModelId::Sfx),
             _ => None,
         }
     }
 
     pub fn is_high_priority(&self) -> bool {
-        matches!(self, ModelId::Sam31 | ModelId::Breeze2)
+        matches!(self, ModelId::Sam31 | ModelId::Breeze2 | ModelId::Sfx)
     }
 }
 
@@ -256,6 +259,22 @@ impl Default for BraidConfig {
                     max_duration_sec: Some(240.0),
                     default_steps: Some(8),
                     max_ctx: Some(8192),
+                    ..Default::default()
+                },
+            },
+        );
+        models.insert(
+            "sfx".to_string(),
+            ModelEntryConfig {
+                enabled: false,
+                profile: QuantProfile::Ms,
+                residency: Residency::Cold,
+                evict_after_sec: None,
+                local_dir: None,
+                limits: ModelLimits {
+                    max_duration_sec: Some(20.0),
+                    max_chars: Some(2000),
+                    default_steps: Some(8),
                     ..Default::default()
                 },
             },
