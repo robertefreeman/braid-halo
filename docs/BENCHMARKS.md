@@ -1,6 +1,6 @@
 # braid-halo Benchmarks (`gfx1151` — AMD Strix Halo)
 
-All measurements were recorded on **AMD Ryzen AI MAX+ 395 / Radeon 8060S (`gfx1151`, ROCm `10.2.0`)** (`60.5 GiB` OS-visible unified RAM, `48.0 GiB` GTT window, zero swap) running inside the `braid-halo:gfx1151` container (`FROM rocm102-min:gfx1151`, zero PyTorch / MIOpen at runtime).
+Hardware: **AMD Ryzen AI MAX+ 395 / Radeon 8060S** (`gfx1151`, ROCm `10.2.0`), with 60.5 GiB of OS-visible unified RAM, a 48 GiB GTT window and no swap. Braid uses the `rocm102-min:gfx1151` runtime without PyTorch or MIOpen.
 
 ---
 
@@ -53,7 +53,27 @@ Baseline: **`audiocpp` Q8_0** (`ggml/HIP`, 2 containers: adapter + engine) on th
 
 ## 4. ACE Music V1 Flash (`ace` — Text-to-Music)
 
-Baseline: **`audiocpp` Q8_0** (`ggml/HIP`) on the same `gfx1151` host.
+### Warm generation time
+
+The optimized `ms` build generated a three-minute vocal in **78.30 s**. In a separate matched test, the [direct decoder and paired prompt prefill](models/ace.md) reduced median time to WAV by **12.31–12.96%**. Most of the saving came from the decoder.
+
+| Build | 30 s instrumental | 60 s vocal | 180 s vocal |
+|---|---:|---:|---:|
+| Previous `ms` (`f2d75cfa`) | 16.11 s | 30.89 s | 89.32 s |
+| Direct decoder only | 14.34 s | 27.52 s | 79.54 s |
+| Direct decoder + paired prefill | 14.02 s | 27.09 s | 78.28 s |
+| Time saved vs. previous `ms` | 12.96% | 12.31% | 12.36% |
+| **Release build, no instrumentation** | **13.80 s** | **26.74 s** | **78.30 s** |
+
+**Matched test.** Each of the first three builds ran twice, in forward and reverse order. Each run used a fresh server, one warm-up and the same three requests, one at a time. Times are medians from submission through WAV retrieval, including identical diagnostic instrumentation. Percentages use unrounded medians. Each track used one fixed seed, the same `U4A16` weights and nine solver intervals per diffusion window (ten evaluations including the initial midpoint). The test used 1, 3 and 9 windows respectively.
+
+**Release check.** The last row shows one warm request per track, not another median. The 30 s track took 17.88 s on its first cold run with model loading. A separate run primed the same worker before timing that track. All three warm WAVs matched the optimized benchmark output byte for byte.
+
+**Audio checks.** Across all 24 requests including warm-ups, the server returned 48 kHz stereo PCM16 WAVs of the requested length. The prefill changes preserved the decoder-only WAVs exactly. Relative to the previous decoder, the optimized path changed some samples: the lowest WAV SNR was 79.27 dB, the largest change was four PCM16 counts, and there were no new clipping positions.
+
+### Historical 8-bit and 4-bit results
+
+The earlier `audiocpp` Q8_0 (`ggml/HIP`), `hp` and `ms` results below used the same GPU. Their speedups refer only to that comparison, not to the release check above.
 
 | Prompt | `audiocpp` Q8_0 (baseline) | `ace` `hp` (`W8A16`, 16 NFE) | **`ace` `ms` (`U4A16`, 9 NFE)** | `ms` vs. `audiocpp` | `ace` `ms` LM Speed |
 |---|---:|---:|---:|---:|---:|
@@ -61,7 +81,7 @@ Baseline: **`audiocpp` Q8_0** (`ggml/HIP`) on the same `gfx1151` host.
 | `vocal_60s` (60 s vocal) | `172.28 s` (`2.87×` RTF) | `42.94 s` (`0.72×` RTF) | **`30.91 s`** (`0.52×` RTF) | **`5.57×`** | `122.6 tok/s` |
 | `vocal_180s` (180 s vocal) | `526.81 s` (`2.93×` RTF) | `124.72 s` (`0.69×` RTF) | **`88.72 s`** (`0.49×` RTF) | **`5.94×`** | `116.0 tok/s` |
 
-**Quality vs. Upstream BF16/FP32 PyTorch Golden:**
+**Historical quality vs. the upstream BF16/FP32 PyTorch reference:**
 - `hp`: LM prefill top-64 logit `cos = 0.999659` (exact argmax), DiT 768-frame latent `cos = 0.999956` (`40.57 dB` SNR), Audio Decoder **`56.32 dB` SNR**.
 - `ms`: DiT 9-NFE AB3 solver achieves `0.9978` latent cosine (`23.4 dB` SNR), Audio Decoder **`56.32 dB` SNR**, Live GPU GTT **`7.93 GiB`**.
 

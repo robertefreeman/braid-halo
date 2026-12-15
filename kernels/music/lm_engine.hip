@@ -352,6 +352,66 @@ inline void run_linear(const W8Linear& l, const hip_bfloat16* x, hip_bfloat16* y
 
 }  // namespace
 
+__device__ __forceinline__ float wave_sum(float x) {
+    for (int d = 16; d; d >>= 1) x += __shfl_xor(x, d, 32);
+    return x;
+}
+__global__ __launch_bounds__(128) void pair_ffn(
+    const uint8_t* __restrict__ qw,
+    const __half* __restrict__ scales,
+    const __half* __restrict__ mins,
+    const hip_bfloat16* __restrict__ x, const hip_bfloat16* __restrict__ x2,
+    hip_bfloat16* __restrict__ y, hip_bfloat16* __restrict__ y2,
+    int rows, int cols) {
+    const int lane = threadIdx.x & 31;
+    const int warp = threadIdx.x >> 5;
+    const int row = blockIdx.x * 4 + warp;
+
+    const auto* xx=reinterpret_cast<const uint4*>(x);
+    const auto* zz=reinterpret_cast<const uint4*>(x2);
+    if (row >= rows) return;
+    const int num_groups = cols >> 5;  // cols / 32
+    const auto* w_row = reinterpret_cast<const uint4*>(qw + static_cast<size_t>(row) * (cols >> 1));
+    const __half* sc_row = scales + static_cast<size_t>(row) * num_groups;
+    const __half* mn_row = mins + static_cast<size_t>(row) * num_groups;
+
+    float pair[2]={0,0};
+    for (int g = lane; g < num_groups; g += 32) {
+        const uint4 packed = w_row[g];
+        const uint8_t* bytes = reinterpret_cast<const uint8_t*>(&packed);
+        const float sc = __half2float(sc_row[g]);
+        const float mn = __half2float(mn_row[g]);
+
+        // Group g covers 32 elements = 4 uint4 vectors in s_x
+        #pragma unroll
+        for(int k=0;k<2;k++){
+        float acc=pair[k];
+        float g_dot = 0.0f;
+        float x_sum = 0.0f;
+        #pragma unroll
+        for (int u = 0; u < 4; ++u) {
+            const uint4 xv = (k?zz:xx)[g * 4 + u];
+            const hip_bfloat16* xp = reinterpret_cast<const hip_bfloat16*>(&xv);
+            #pragma unroll
+            for (int j = 0; j < 4; ++j) {
+                const uint8_t b = bytes[u * 4 + j];
+                const float q0 = static_cast<float>(b & 0x0Fu);
+                const float q1 = static_cast<float>(b >> 4);
+                const float x0 = static_cast<float>(xp[2 * j]);
+                const float x1 = static_cast<float>(xp[2 * j + 1]);
+                g_dot = fmaf(q0, x0, g_dot);
+                g_dot = fmaf(q1, x1, g_dot);
+                x_sum += x0 + x1;
+            }
+        }
+        acc = fmaf(g_dot, sc, fmaf(x_sum, mn, acc));
+            pair[k]=acc;
+        }
+    }
+    float a=wave_sum(pair[0]),b=wave_sum(pair[1]);
+    if(!lane){y[row]=hip_bfloat16(a);y2[row]=hip_bfloat16(b);}
+}
+
 struct HaloLmEngine {
     hipStream_t stream = nullptr;
     int depth = 2;
@@ -416,7 +476,79 @@ struct HaloLmEngine {
 
     // Enqueue the entire 32-visit (or 24/40-visit) looped decode step onto `stream`.
     // Reads token_id from `tok_ptr`, position from `pos_ptr`, and seq_len (= pos+1) from `seq_ptr`.
-    void enqueue_step(const int32_t* tok_ptr, const int32_t* pos_ptr, const int32_t* seq_ptr) {
+    void enqueue_pair(int32_t* slots,hip_bfloat16* h2,hip_bfloat16* n2,hip_bfloat16* z2,hip_bfloat16* mid2,float* loop2) {
+        hip_bfloat16* H[]={this->d_hidden,h2}; hip_bfloat16* X[]={this->d_norm,n2};
+        for(int j=0;j<2;++j)embed_lookup_kernel<<<8,256,0,stream>>>(embed_tokens,slots+3*j,H[j],kHidden);
+        int core_visit=0;
+        for(size_t li=0;li<layout.size();++li){
+            int phys=layout[li];const auto& lw=layers[phys];
+            for(int j=0;j<2;++j){
+                auto* pos_ptr=slots+3*j+1;auto* seq_ptr=pos_ptr+1;
+                auto* d_hidden=H[j];auto* d_norm=X[j];auto* d_loop_write=j?loop2:this->d_loop_write;
+            // Loop boundary before physical layer 8
+            if (phys == 8) {
+                const bool first = (core_visit == 0);
+                if (first) {
+                    loop_proj_gemv_kernel<<<(kHidden + 3) / 4, 128, 0, stream>>>(
+                        loop_proj, d_hidden, loop_scale, d_loop_write, kHidden, kHidden);
+                }
+                ortho_inject_kernel<<<1, 256, 0, stream>>>(
+                    d_hidden, loop_init_state, loop_decay, d_loop_write, pos_ptr,
+                    first ? 1 : 0, d_hidden, kHidden);
+                if(j==1) ++core_visit;
+            }
+
+            // 1. Input RMSNorm (centered: 1 + weight)
+            halo_lm_ops::launch_rmsnorm(d_hidden, lw.in_norm, d_norm, 1, kHidden, true, stream);
+
+            // 2. Attention / Gated DeltaNet
+            if (lw.is_full_attn) {
+                const int kvs = slot_to_kv[li];
+                run_linear(lw.qkv_proj, d_norm, d_proj_big, stream);
+                qkv_split_norm_rope_kv_kernel<<<kQHeads + kKvHeads, kHeadDim, 0, stream>>>(
+                    d_proj_big, lw.q_norm, lw.k_norm, pos_ptr,
+                    d_q, d_gate, k_caches[kvs], v_caches[kvs], max_seq);
+                halo_lm_ops::launch_gqa_decode(d_q, d_gate, k_caches[kvs], v_caches[kvs],
+                                               seq_ptr, d_gqa_partial, d_attn_out,
+                                               kQHeads, kKvHeads, max_seq, kHeadDim, stream);
+                run_linear(lw.o_proj, d_attn_out, d_norm, stream);
+            } else {
+                const int gdns = slot_to_gdn[li];
+                run_linear(lw.in_proj_qkvzba, d_norm, d_proj_big, stream);
+                conv1d_silu_bf16_kernel<<<(6144 + 255) / 256, 256, 0, stream>>>(
+                    d_proj_big, lw.conv1d_w, conv_rings[gdns], pos_ptr, d_qkv_conv, 6144);
+                gdn_params_bf16_kernel<<<1, kGdnHeads, 0, stream>>>(
+                    d_proj_big + 6144 + 2048, d_proj_big + 6144 + 2048 + 16,
+                    lw.a_log, lw.dt_bias, d_g, d_beta, kGdnHeads);
+                halo_lm_ops::launch_gdn_recurrent(
+                    gdn_states[gdns],
+                    d_qkv_conv,           // q [2048]
+                    d_qkv_conv + 2048,    // k [2048]
+                    d_qkv_conv + 4096,    // v [2048]
+                    d_g, d_beta,
+                    d_proj_big + 6144,    // z [2048]
+                    lw.gdn_norm,
+                    d_attn_out,
+                    kGdnHeads, stream);
+                run_linear(lw.out_proj, d_attn_out, d_norm, stream);
+            }
+            residual_add_kernel<<<(kHidden + 255) / 256, 256, 0, stream>>>(d_hidden, d_norm, kHidden);
+
+            // 3. Post-attention RMSNorm + SwiGLU MLP
+            halo_lm_ops::launch_rmsnorm(d_hidden, lw.post_norm, d_norm, 1, kHidden, true, stream);
+            }
+            auto dual=[&](const W8Linear& l,const hip_bfloat16* a,const hip_bfloat16* b,hip_bfloat16* c,hip_bfloat16* d){
+                if(!l.is_u4)std::abort();
+                pair_ffn<<<(l.rows+3)/4,128,0,stream>>>(l.u4_qw,l.u4_sc,l.u4_mn,a,b,c,d,l.rows,l.cols);
+            };
+            dual(lw.gate_up_proj,X[0],X[1],d_proj_big,z2);
+            halo_lm_ops::launch_swiglu(d_proj_big,d_mlp_mid,1,kInter,stream);
+            halo_lm_ops::launch_swiglu(z2,mid2,1,kInter,stream);
+            dual(lw.down_proj,d_mlp_mid,mid2,X[0],X[1]);
+            for(int j=0;j<2;++j)residual_add_kernel<<<8,256,0,stream>>>(H[j],X[j],kHidden);
+        }
+    }
+    void enqueue_step(const int32_t* tok_ptr, const int32_t* pos_ptr, const int32_t* seq_ptr, bool head=true) {
         embed_lookup_kernel<<<(kHidden + 255) / 256, 256, 0, stream>>>(embed_tokens, tok_ptr, d_hidden, kHidden);
 
         int core_visit = 0;
@@ -481,6 +613,7 @@ struct HaloLmEngine {
             residual_add_kernel<<<(kHidden + 255) / 256, 256, 0, stream>>>(d_hidden, d_norm, kHidden);
         }
 
+        if (!head) return;
         // Final norm + tied LM head (full or sliced music vocab) + device argmax
         halo_lm_ops::launch_rmsnorm(d_hidden, final_norm, d_norm, 1, kHidden, true, stream);
         const hip_bfloat16* head_w = embed_tokens + static_cast<size_t>(vocab_start) * kHidden;
@@ -732,9 +865,41 @@ int halo_lm_prefill(HaloLmEngine* e, const int32_t* token_ids, int length, HaloL
     if (!e || !token_ids || length <= 0 || length > e->max_seq) return -1;
     e->clear_caches();
     HaloLmResult last{};
+    bool enabled=length>=3 && e->depth==2;
+    for (int id:e->layout) enabled=enabled && e->layers[id].gate_up_proj.is_u4 && e->layers[id].down_proj.is_u4;
+    if(!enabled){
     for (int i = 0; i < length; ++i) {
         if (halo_lm_decode_step(e, token_ids[i], i, &last) != 0) return -1;
     }
+        if(result)*result=last;
+        return 0;
+    }
+    hip_bfloat16* tmp=nullptr; int32_t* slots=nullptr;float* loop2=nullptr;
+    HALO_HIP_CHECK(hipMalloc(&tmp,(2*kHidden+3*kInter)*sizeof(hip_bfloat16)));
+    HALO_HIP_CHECK(hipMalloc(&slots,24)); HALO_HIP_CHECK(hipMalloc(&loop2,kHidden*sizeof(float)));
+    hipGraph_t g{};hipGraphExec_t exec{};
+    HALO_HIP_CHECK(hipStreamSynchronize(e->stream));
+    HALO_HIP_CHECK(hipStreamBeginCapture(e->stream,hipStreamCaptureModeThreadLocal));
+    e->enqueue_pair(slots,tmp,tmp+kHidden,tmp+2*kHidden,tmp+2*kHidden+2*kInter,loop2);
+    HALO_HIP_CHECK(hipStreamEndCapture(e->stream,&g));
+    HALO_HIP_CHECK(hipGraphInstantiate(&exec,g,nullptr,nullptr,0));
+    int pairs=0;
+    for(int i=0;i+1<length-1;i+=2){
+        int32_t v[]={token_ids[i],i,i+1,token_ids[i+1],i+1,i+2};
+        HALO_HIP_CHECK(hipMemcpyAsync(slots,v,sizeof(v),hipMemcpyHostToDevice,e->stream));
+        HALO_HIP_CHECK(hipGraphLaunch(exec,e->stream));HALO_HIP_CHECK(hipStreamSynchronize(e->stream));++pairs;
+    }
+    HALO_HIP_CHECK(hipGraphExecDestroy(exec));HALO_HIP_CHECK(hipGraphDestroy(g));
+    HALO_HIP_CHECK(hipFree(tmp));HALO_HIP_CHECK(hipFree(slots));HALO_HIP_CHECK(hipFree(loop2));
+    for(int i=2*pairs;i<length-1;++i){
+        int n=i+1;
+        HALO_HIP_CHECK(hipMemcpyAsync(e->d_tok_in,token_ids+i,4,hipMemcpyHostToDevice,e->stream));
+        HALO_HIP_CHECK(hipMemcpyAsync(e->d_pos_in,&i,4,hipMemcpyHostToDevice,e->stream));
+        HALO_HIP_CHECK(hipMemcpyAsync(e->d_seq_len,&n,4,hipMemcpyHostToDevice,e->stream));
+        e->enqueue_step(e->d_tok_in,e->d_pos_in,e->d_seq_len,false);
+        HALO_HIP_CHECK(hipStreamSynchronize(e->stream));
+    }
+    if(halo_lm_decode_step(e,token_ids[length-1],length-1,&last)!=0)return -1;
     if (result) *result = last;
     return 0;
 }

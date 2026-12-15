@@ -14,6 +14,7 @@
 #include <hip/hip_fp16.h>
 #include <hip/hip_runtime.h>
 #include <hipblaslt/hipblaslt.h>
+#include "direct7.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -723,7 +724,9 @@ struct HaloDecoder {
                 cur_T *= blocks[bi].st;
             }
             // 6. output_conv (7x7, 128 -> 2)
-            run_conv2d(d_buf_a, out_conv_w, out_conv_b, d_spec, T_stft, kFreqBins, kWidth, 2, 7, 7, 3, 3);
+            static_assert(kWidth == 128 && kFreqBins == 2048, "direct7 layout");
+            ace_direct::launch(d_buf_a, out_conv_w, out_conv_b, d_spec, T_stft, stream);
+            HALO_HIP_CHECK(hipGetLastError());
 
             // 7. FP32 4096-pt GPU IRFFT + Hann overlap-add
             irfft_4096_frames_kernel<<<T_stft, 512, 0, stream>>>(

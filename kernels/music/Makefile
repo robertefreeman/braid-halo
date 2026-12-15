@@ -8,7 +8,7 @@ LDFLAGS ?= -L$(ROCM_PATH)/lib -lhipblaslt -lamdhip64 -lz
 .PHONY: all clean
 all: libhalo_music.a test_decoder test_lm test_dit test_yue2_vae test_yue2
 
-audio_decoder.o: audio_decoder.hip halo_music.h safetensors_io.h
+audio_decoder.o: audio_decoder.hip direct7.hpp halo_music.h safetensors_io.h
 	$(HIPCC) $(HIPFLAGS) -c $< -o $@
 
 lm_ops.o: lm_ops.hip
