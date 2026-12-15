@@ -3,345 +3,386 @@
 <head>
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width,initial-scale=1"/>
-<title>braid-halo — Strix Halo Unified Inference</title>
+<meta name="color-scheme" content="dark"/>
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; img-src data:; base-uri 'none'; form-action 'none'"/>
+<link rel="icon" href="data:,"/>
+<title>braid-halo</title>
 <style>
-  :root { --bg:#0d1017; --card:#151a24; --border:#242c3d; --text:#e6edf7; --muted:#8c98ad; --accent:#4cc9f0; --good:#34d399; --warn:#fbbf24; --bad:#f87171; }
-  * { box-sizing:border-box; }
-  body { margin:0; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; background:var(--bg); color:var(--text); }
-  header { padding:18px 24px; border-bottom:1px solid var(--border); display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px; }
-  header h1 { margin:0; font-size:20px; letter-spacing:0.3px; }
-  header h1 span { color:var(--accent); font-weight:500; font-size:13px; margin-left:8px; }
-  main { max-width:1180px; margin:0 auto; padding:20px 24px 60px; display:flex; flex-direction:column; gap:20px; }
-  .stats { display:grid; grid-template-columns:repeat(auto-fit,minmax(210px,1fr)); gap:12px; }
-  .stat { background:var(--card); border:1px solid var(--border); border-radius:10px; padding:14px 16px; }
-  .stat .label { font-size:12px; color:var(--muted); text-transform:uppercase; letter-spacing:0.5px; }
-  .stat .val { font-size:22px; font-weight:600; margin-top:4px; }
-  .stat .sub { font-size:12px; color:var(--muted); margin-top:2px; }
-  .panel { background:var(--card); border:1px solid var(--border); border-radius:12px; padding:18px; }
-  .panel h2 { margin:0 0 14px; font-size:16px; display:flex; justify-content:space-between; align-items:center; }
-  .grid-form { display:grid; grid-template-columns:repeat(auto-fit,minmax(190px,1fr)); gap:12px; }
-  label { display:flex; flex-direction:column; gap:5px; font-size:12px; color:var(--muted); }
-  input, select { background:#0d1017; color:var(--text); border:1px solid var(--border); border-radius:7px; padding:8px 10px; font-size:13px; }
-  .models { display:grid; grid-template-columns:repeat(auto-fit,minmax(480px,1fr)); gap:14px; }
-  .mcard { background:#111520; border:1px solid var(--border); border-radius:10px; padding:16px; display:flex; flex-direction:column; gap:12px; }
-  .mhead { display:flex; justify-content:space-between; align-items:flex-start; gap:10px; }
-  .mhead h3 { margin:0; font-size:15px; }
-  .mhead .desc { font-size:12px; color:var(--muted); margin-top:3px; }
-  .badges { display:flex; gap:6px; flex-wrap:wrap; }
-  .badge { font-size:11px; padding:3px 8px; border-radius:999px; border:1px solid var(--border); background:#182030; }
-  .badge.good { border-color:var(--good); color:var(--good); }
-  .badge.warn { border-color:var(--warn); color:var(--warn); }
-  .badge.bad { border-color:var(--bad); color:var(--bad); }
-  .row { display:grid; grid-template-columns:repeat(auto-fit,minmax(115px,1fr)); gap:10px; }
-  .actions { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
-  button { background:#1c2536; color:var(--text); border:1px solid var(--border); border-radius:7px; padding:7px 12px; font-size:12px; cursor:pointer; font-weight:500; }
-  button:hover { border-color:var(--accent); }
-  button.primary { background:var(--accent); color:#07131a; border-color:var(--accent); font-weight:600; }
-  button.danger { border-color:var(--bad); color:var(--bad); }
-  .bar { height:6px; background:#1c2536; border-radius:4px; overflow:hidden; }
-  .bar > div { height:100%; background:var(--accent); transition:width 0.3s; }
-  .toast { position:fixed; bottom:18px; right:18px; background:#192334; border:1px solid var(--accent); padding:10px 14px; border-radius:8px; font-size:13px; display:none; }
-  .token-bar { display:flex; gap:8px; align-items:center; }
+:root{--bg:#0b0e14;--card:#121723;--raised:#182030;--border:#242c3d;--text:#e6edf7;--muted:#9aa6bb;--accent:#4cc9f0;--good:#34d399;--warn:#fbbf24;--bad:#f87171}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+html{scroll-behavior:smooth;scroll-padding-top:72px}
+body{margin:0;background:var(--bg);color:var(--text);font:14px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;padding-bottom:96px}
+h1,h2,h3,p{margin:0}
+code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;word-break:break-all}
+small{color:var(--muted);font-size:12px;display:block;margin-top:4px}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.top{position:sticky;top:0;z-index:20;display:flex;flex-wrap:wrap;align-items:center;gap:8px 20px;padding:10px max(24px,calc((100% - 1180px)/2 + 24px));background:rgba(11,14,20,.94);border-bottom:1px solid var(--border)}
+.brand{display:flex;align-items:baseline;gap:10px;margin-right:auto}
+.brand h1{font-size:18px}.brand span{color:var(--muted);font-size:12px}
+nav{display:flex;gap:4px}
+nav a{color:var(--muted);text-decoration:none;padding:6px 12px;border-radius:8px;font-weight:500}
+nav a:hover{color:var(--text);background:var(--raised)}
+.live{font-size:12px;color:var(--muted);white-space:nowrap}
+.live.ok::before{content:"● ";color:var(--good)}
+.live.err::before{content:"▲ ";color:var(--bad)}.live.err{color:var(--bad)}
+main{max-width:1180px;margin:0 auto;padding:24px 24px 0;display:flex;flex-direction:column;gap:32px}
+section>h2{font-size:18px;margin-bottom:4px}
+.sub{color:var(--muted);margin-bottom:16px}
+.strip{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin-bottom:16px}
+.stat,.panel,.card{background:var(--card);border:1px solid var(--border);border-radius:12px}
+.stat{padding:12px 14px}
+.stat.gtt{grid-column:span 2}
+.lbl{font-size:12px;color:var(--muted);text-transform:uppercase;letter-spacing:.4px;display:block}
+.stat .lbl{display:flex;align-items:center;justify-content:space-between;gap:8px;height:24px}
+.val{font-size:22px;font-weight:600;margin-top:2px;font-variant-numeric:tabular-nums}
+.stat .sub{margin:2px 0 0;font-size:12px}
+.bar{position:relative;height:6px;background:#2a3550;border-radius:4px;margin:8px 0 4px}
+.bar>i{position:absolute;inset:0;background:var(--accent);border-radius:4px;transform-origin:left;transform:scaleX(0);transition:transform .3s}
+.bar>u{position:absolute;top:-3px;bottom:-3px;width:2px;background:var(--text);opacity:.7}
+.dlb>i{background:var(--warn)}
+.chip{display:inline-flex;align-items:center;gap:4px;font-size:12px;font-weight:500;padding:2px 9px;border-radius:999px;border:1px solid var(--border);background:var(--raised);color:var(--muted);white-space:nowrap}
+.chip.good{color:var(--good);border-color:var(--good)}.chip.warn{color:var(--warn);border-color:var(--warn)}.chip.bad{color:var(--bad);border-color:var(--bad)}
+.models{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,440px),1fr));gap:14px}
+.card{padding:16px;display:flex;flex-direction:column;gap:12px}
+.chead{display:flex;justify-content:space-between;align-items:flex-start;gap:10px}
+.chead h3{font-size:16px}.desc{color:var(--muted);font-size:12px;margin-top:2px}
+.meta{font-size:12px;color:var(--muted)}
+.dltxt{font-size:12px;color:var(--warn)}
+.err{color:var(--bad);font-size:12px;word-break:break-word}
+.ctrls{display:flex;flex-wrap:wrap;gap:14px 20px;align-items:flex-start}
+.fld{position:relative;display:block;min-width:0}
+.fld.mod::after{content:"";position:absolute;top:0;right:-8px;width:6px;height:6px;border-radius:50%;background:var(--warn)}
+.fld>.lbl{margin-bottom:4px;text-transform:none;letter-spacing:0;font-size:12px}
+.seg{display:inline-flex;gap:2px;padding:2px;background:var(--bg);border:1px solid var(--border);border-radius:9px}
+.seg label{position:relative;display:block}
+.seg input{position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0;cursor:pointer}
+.seg span{display:block;padding:6px 12px;border-radius:7px;color:var(--muted);font-size:13px;white-space:nowrap}
+.seg input:checked+span{background:var(--accent);color:#06141b;font-weight:600}
+.seg input:focus-visible+span{outline:2px solid var(--accent);outline-offset:2px}
+.sw{display:flex;align-items:center;gap:8px;cursor:pointer;color:var(--text);min-height:32px}
+.sw input{appearance:none;-webkit-appearance:none;width:38px;height:22px;margin:0;border-radius:11px;background:var(--raised);border:1px solid var(--border);position:relative;cursor:pointer;transition:background .15s;flex:none}
+.sw input::after{content:"";position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:50%;background:var(--muted);transition:transform .15s}
+.sw input:checked{background:var(--accent);border-color:var(--accent)}
+.sw input:checked::after{background:#06141b;transform:translateX(16px)}
+.sw input:disabled{opacity:.5;cursor:not-allowed}
+input[type=number],input[type=password],input[type=text]{width:100%;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:8px;padding:8px 10px;font:inherit;min-height:36px}
+input:disabled{opacity:.55}
+input:invalid{border-color:var(--bad)}
+.actions{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.btn{background:var(--raised);color:var(--text);border:1px solid var(--border);border-radius:8px;padding:7px 14px;font:inherit;font-weight:500;cursor:pointer;min-height:36px}
+.btn:hover:not(:disabled){border-color:var(--accent)}
+.btn:disabled{opacity:.7;cursor:not-allowed;color:var(--muted)}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:#06141b;font-weight:600}
+.btn.danger{color:var(--bad);border-color:var(--bad);background:transparent}
+.btn.danger.armed{background:var(--bad);color:#1a0a0a}
+.btn.ghost{background:transparent}
+details{border-top:1px solid var(--border);padding-top:10px}
+summary{cursor:pointer;color:var(--muted);font-weight:500;padding:2px 0}
+details[open]>summary{margin-bottom:10px}
+.row{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,150px),1fr));gap:12px}
+.more{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;margin-top:12px;color:var(--muted);font-size:12px}
+.panel{padding:18px}
+.panel h2{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;font-size:18px}
+.cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));gap:14px}
+.cols .panel{background:#0f1420}
+.cols h3{font-size:14px;margin-bottom:10px}
+.inl{display:flex;flex-wrap:wrap;gap:6px}.inl .btn{flex:none}.inl input{flex:1 1 140px;min-width:0}
+.savebar{position:fixed;left:50%;bottom:16px;transform:translateX(-50%);z-index:30;width:min(640px,calc(100% - 24px));display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;padding:10px 12px 10px 16px;background:var(--raised);border:1px solid var(--accent);border-radius:12px;box-shadow:0 8px 28px rgba(0,0,0,.5)}
+.savebar b{margin-right:auto}.savebar .err{flex-basis:100%;order:3}
+.lock{position:fixed;inset:0;z-index:40;background:rgba(11,14,20,.97);display:grid;place-items:center;padding:16px}
+.lock form{width:min(380px,100%);background:var(--card);border:1px solid var(--border);border-radius:14px;padding:22px;display:flex;flex-direction:column;gap:12px}
+.lock h2{font-size:18px}
+.toast{position:fixed;right:16px;top:64px;z-index:50;max-width:min(420px,calc(100% - 32px));background:var(--raised);border:1px solid var(--accent);padding:10px 14px;border-radius:10px;font-size:13px}
+.toast.err{border-color:var(--bad)}
+@media(max-width:560px){main{padding:16px 12px 0}.top{padding:8px 12px}.stat.gtt{grid-column:1/-1}.brand span{display:none}.toast{right:12px;left:12px;max-width:none}}
+@media(pointer:coarse){.btn,input[type=number],input[type=password],input[type=text]{min-height:44px}.seg span{padding:13px 14px}.sw{min-height:44px}nav a{padding:12px;display:inline-block;min-height:44px}summary{min-height:44px;display:flex;align-items:center}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important;scroll-behavior:auto!important}}
 </style>
 </head>
 <body>
-<header>
-  <h1>braid-halo <span>AMD Strix Halo (gfx1151) Unified Inference</span></h1>
-    <div class="token-bar">
-      <input id="apiToken" type="password" placeholder="Bearer Token (if auth enabled)" style="width:210px"/>
-      <button class="primary" onclick="saveConfig()">Save &amp; Apply Config</button>
+<header class="top">
+  <div class="brand"><h1>braid-halo</h1><span>Strix Halo · gfx1151</span></div>
+  <nav aria-label="Sections"><a href="#models">Models</a><a href="#scheduler">Scheduler</a><a href="#access">Access</a></nav>
+  <div id="live" class="live">Connecting…</div>
+</header>
+
+<main>
+<section id="models">
+  <h2>Models</h2>
+  <p class="sub" id="modelsSub">Weights download from Hugging Face on demand.</p>
+  <div class="strip">
+    <div class="stat gtt">
+      <span class="lbl">GPU GTT <span id="gttChip" class="chip" hidden></span></span>
+      <div class="val" id="gttVal">—</div>
+      <div class="bar" aria-hidden="true"><i id="gttBar"></i><u id="gttTick" hidden></u></div>
+      <div class="sub" id="gttSub"></div>
     </div>
-  </header>
-  <main>
-    <div id="authBanner" class="panel" style="display:none;border-color:var(--warn);background:#1b1710">
-      <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
-        <div><strong>Authentication required:</strong> Paste your Bearer Token in the top-right box to unlock the dashboard (saved locally in this browser).</div>
-        <button class="primary" onclick="document.getElementById('apiToken').focus()">Enter Token</button>
+    <div class="stat"><span class="lbl">Host RAM free</span><div class="val" id="ramVal">—</div><div class="sub" id="ramSub"></div></div>
+    <div class="stat"><span class="lbl">GPU slots</span><div class="val" id="slotVal">—</div><div class="sub" id="slotSub"></div></div>
+    <div class="stat"><span class="lbl">Queue</span><div class="val" id="qVal">—</div><div class="sub" id="qSub"></div></div>
+  </div>
+  <div class="models" id="modelsGrid"></div>
+</section>
+
+<section id="scheduler" class="panel">
+  <h2>Scheduler &amp; eviction</h2>
+  <p class="sub">How work is queued, and when idle models are unloaded.</p>
+  <div class="row">
+    <label class="fld"><span class="lbl">Render slots</span><input id="maxSlots" type="number" min="1" max="8" data-kind="int"/><small>Jobs the GPU runs at once.</small></label>
+    <label class="fld"><span class="lbl">Max queued jobs</span><input id="maxQueued" type="number" min="1" max="128" data-kind="int"/><small>Waiting jobs before new ones are rejected.</small></label>
+    <label class="fld"><span class="lbl">Idle eviction (s)</span><input id="defaultEvict" type="number" min="10" max="86400" data-kind="int"/><small>Cold models unload after this idle time.</small></label>
+    <label class="fld"><span class="lbl">GTT budget (GiB)</span><input id="gttBudget" type="number" min="4" max="128" step="0.5" placeholder="Unlimited" data-kind="float" data-null/><small>Blank = unlimited. Idle cold models are evicted to stay under it.</small></label>
+  </div>
+</section>
+
+<section id="access" class="panel">
+  <h2>Access <span id="authStatusBadge" class="chip">…</span></h2>
+  <p class="sub">Two different keys: the one this browser sends, and the one the server requires.</p>
+  <div class="cols">
+    <div class="panel">
+      <h3>This browser</h3>
+      <label class="fld"><span class="lbl">Your key</span>
+        <div class="inl"><input id="browserKey" type="password" autocomplete="off" placeholder="Bearer token (if auth is on)"/>
+        <button type="button" class="btn ghost" data-reveal="browserKey" aria-pressed="false">Show</button></div>
+        <small>Sent with every request. Stored only in this browser.</small></label>
+      <div class="actions" style="margin-top:10px"><button type="button" class="btn ghost" id="forgetKey">Forget key</button></div>
+    </div>
+    <div class="panel">
+      <h3>Server token</h3>
+      <label class="fld"><span class="lbl">Token clients must send</span>
+        <div class="inl"><input id="cfgApiToken" type="password" autocomplete="off" placeholder="Blank = auth off" data-kind="str" data-null/>
+        <button type="button" class="btn ghost" data-reveal="cfgApiToken" aria-pressed="false">Show</button>
+        <button type="button" class="btn ghost" data-copy="cfgApiToken">Copy</button></div>
+        <small>Saved in braid.toml when you Save &amp; apply.</small></label>
+      <div class="actions" style="margin-top:10px">
+        <button type="button" class="btn" id="genTokenBtn">Generate new token</button>
+        <button type="button" class="btn danger" id="clearTokenBtn">Disable auth</button>
       </div>
     </div>
-  <section class="stats">
-    <div class="stat"><div class="label">GPU GTT Memory</div><div class="val" id="gttVal">—</div><div class="sub" id="gttSub"></div></div>
-    <div class="stat"><div class="label">Host Available RAM</div><div class="val" id="ramVal">—</div><div class="sub" id="ramSub"></div></div>
-    <div class="stat"><div class="label">Active GPU Slots</div><div class="val" id="slotVal">—</div><div class="sub" id="slotSub"></div></div>
-    <div class="stat"><div class="label">Loaded Models</div><div class="val" id="loadedVal">—</div><div class="sub">Single-port :8000 unified API</div></div>
-  </section>
-
-  <section class="panel">
-    <h2>Global Scheduler &amp; Eviction Policy</h2>
-    <div class="grid-form">
-      <label>Simultaneous Render Slots
-        <input id="maxSlots" type="number" min="1" max="8" value="1"/>
-      </label>
-      <label>Max Queued Jobs
-        <input id="maxQueued" type="number" min="1" max="128" value="16"/>
-      </label>
-      <label>Default Idle Eviction (seconds)
-        <input id="defaultEvict" type="number" min="10" max="86400" value="300"/>
-      </label>
-      <label>GTT Auto-Evict Budget (GiB, blank=unlimited)
-        <input id="gttBudget" type="number" step="0.5" min="4" max="128" placeholder="Unlimited"/>
-      </label>
-    </div>
-  </section>
-
-  <section class="panel">
-    <h2>API Authentication <span id="authStatusBadge" class="badge">OFF (Open)</span></h2>
-    <div class="grid-form" style="align-items:end">
-      <label style="grid-column:span 2">API Bearer Token <span id="authHint" style="color:var(--muted);font-weight:400">(blank = auth disabled by default; saved in braid.toml)</span>
-        <input id="cfgApiToken" type="text" placeholder="Leave blank to disable authentication, or paste / generate a token"/>
-      </label>
-      <div class="actions">
-        <button type="button" id="genTokenBtn" onclick="generateToken()">Generate Random Token</button>
-        <button type="button" id="clearTokenBtn" class="danger" onclick="clearToken()">Disable Auth</button>
-      </div>
-    </div>
-  </section>
-
-  <section class="panel">
-    <h2>Models <span style="font-size:12px;color:var(--muted);font-weight:400">Weights download directly from Hugging Face on demand</span></h2>
-    <div class="models" id="modelsGrid"></div>
-  </section>
+  </div>
+</section>
 </main>
-<div class="toast" id="toast"></div>
+
+<div class="savebar" id="savebar" hidden>
+  <b id="dirtyN" role="status"></b>
+  <button type="button" class="btn ghost" id="discardBtn">Discard</button>
+  <button type="button" class="btn primary" id="saveBtn">Save &amp; apply</button>
+  <span class="err" id="barErr" role="alert" hidden></span>
+</div>
+
+<div class="lock" id="lock" role="dialog" aria-modal="true" aria-labelledby="lockTitle" hidden>
+  <form id="lockForm" autocomplete="off">
+    <h2 id="lockTitle">Unlock dashboard</h2>
+    <p class="sub" style="margin:0">This server requires a Bearer token. It is stored only in this browser.</p>
+    <label class="fld"><span class="lbl">Access token</span><input id="lockKey" type="password" autocomplete="off"/></label>
+    <p class="err" id="lockErr" role="alert" hidden>Token rejected — check it and try again.</p>
+    <button type="submit" class="btn primary">Unlock</button>
+  </form>
+</div>
+<div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+
 <script>
-let currentConfig = null;
-let dirty = false;
+const $=id=>document.getElementById(id), GIB=1073741824, KEY='braid_api_token';
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const gib=b=>(b/GIB).toFixed(1);
+let cfg=null,status=null,lastCfg='',lastIds='',lastOk=0,fetching=false,saving=false,tt=0;
+const F=new Map(),sigs={},cardErr={},armed={};
 
-function headers() {
-  const h = { 'Content-Type': 'application/json' };
-  const t = document.getElementById('apiToken').value.trim();
-  if (t) h['Authorization'] = 'Bearer ' + t;
-  return h;
+/* ---- auth / transport ---- */
+const getKey=()=>localStorage.getItem(KEY)||'';
+function setKey(v){v=(v||'').trim();v?localStorage.setItem(KEY,v):localStorage.removeItem(KEY)}
+async function api(path,opt={}){
+  const h={'Content-Type':'application/json'},k=getKey();if(k)h.Authorization='Bearer '+k;
+  const r=await fetch(path,{...opt,headers:h});
+  if(r.status===401){$('lock').hidden=false;$('lockErr').hidden=!k;if(!k)$('lockKey').focus()}
+  return r;
 }
-function toast(msg) {
-  const el = document.getElementById('toast');
-  el.textContent = msg;
-  el.style.display = 'block';
-  clearTimeout(window._tt);
-  window._tt = setTimeout(() => el.style.display = 'none', 3200);
-}
+function toast(msg,kind){const el=$('toast');el.textContent=msg;el.className='toast'+(kind==='err'?' err':'');el.hidden=false;clearTimeout(tt);tt=setTimeout(()=>el.hidden=true,kind==='err'?7000:3200)}
 
-async function fetchStatus() {
-  try {
-    const r = await fetch('/v1/admin/status', { headers: headers() });
-    if (r.status === 401) {
-      document.getElementById('authBanner').style.display = 'block';
-      return;
+/* ---- form registry: every editable control carries data-path + data-kind ---- */
+const getPath=(o,p)=>p.split('.').reduce((a,k)=>a==null?a:a[k],o);
+function setPath(o,p,v){const ks=p.split('.'),l=ks.pop();let c=o;for(const k of ks)c=c[k]??(c[k]={});c[l]=v}
+function read(f){
+  const e=f.el;
+  if(f.kind==='bool')return e.checked;
+  if(f.kind==='seg'){const c=e.querySelector('input:checked');return c?c.value:f.base}
+  const s=e.value.trim();
+  if(f.kind==='str')return s===''&&f.nul?null:s;
+  if(s==='')return f.nul?null:f.base;
+  const n=f.kind==='int'?parseInt(s,10):parseFloat(s);
+  return Number.isNaN(n)?f.base:n;
+}
+function reg(e){
+  if(e.disabled)return;
+  const f={el:e,kind:e.dataset.kind,nul:e.dataset.null!==undefined};
+  f.base=read({...f,base:null});F.set(e.dataset.path,f);
+}
+function dirtyCount(){let n=0;for(const f of F.values()){const ch=read(f)!==f.base;if(ch)n++;(f.el.closest('.fld')||f.el).classList.toggle('mod',ch)}return n}
+function refreshBar(){const n=dirtyCount();$('savebar').hidden=n===0;$('dirtyN').textContent=n+(n===1?' unsaved change':' unsaved changes');$('saveBtn').disabled=saving;if(n===0)$('barErr').hidden=true}
+document.addEventListener('input',e=>{if(e.target.closest('[data-path]')){$('barErr').hidden=true;refreshBar()}});
+document.addEventListener('change',e=>{if(e.target.closest('[data-path]'))refreshBar()});
+addEventListener('beforeunload',e=>{if(dirtyCount()){e.preventDefault();e.returnValue=''}});
+
+/* ---- render ---- */
+function setLive(k,msg){const el=$('live');el.className='live '+k;el.textContent=msg}
+function tickLive(){if($('live').classList.contains('ok'))$('live').textContent='Live · updated '+Math.max(0,Math.round((Date.now()-lastOk)/1000))+'s ago'}
+function renderStats(d){
+  /* GTT health: >=80% of the budget (or of total GTT when no budget) = near limit, >=95% = at limit */
+  const m=d.memory,s=d.scheduler,budget=d.config.scheduler.gtt_budget_gib,ref=budget||m.gtt_total_gib,ratio=ref?m.gtt_used_gib/ref:0;
+  $('gttVal').textContent=`${m.gtt_used_gib} / ${m.gtt_total_gib} GiB`;
+  $('gttBar').style.transform=`scaleX(${Math.min(1,m.gtt_total_gib?m.gtt_used_gib/m.gtt_total_gib:0)})`;
+  const tick=$('gttTick');tick.hidden=!budget;if(budget)tick.style.left=Math.min(100,100*budget/m.gtt_total_gib)+'%';
+  const chip=$('gttChip'),[c,t]=ratio>=.95?['bad','✕ At limit']:ratio>=.8?['warn','▲ Near limit']:['good','✓ OK'];
+  chip.hidden=false;chip.className='chip '+c;chip.textContent=t;
+  $('gttSub').textContent=(budget?`Budget ${budget} GiB`:'No budget set')+` · process RSS ${m.proc_rss_mib} MiB`;
+  $('ramVal').textContent=`${m.host_avail_gib} GiB`;$('ramSub').textContent=`of ${m.host_total_gib} GiB unified`;
+  $('slotVal').textContent=`${s.active_slots} / ${s.max_concurrent_slots}`;$('slotSub').textContent=s.active_slots?'Busy':'Idle';
+  $('qVal').textContent=s.queued_high+s.queued_normal;$('qSub').textContent=`${s.queued_high} high · ${s.queued_normal} normal`;
+  const n=d.models.filter(x=>x.loaded).length;$('modelsSub').textContent=`${n} of ${d.models.length} loaded · weights download from Hugging Face on demand.`;
+  const a=d.auth||{},b=$('authStatusBadge');
+  b.textContent=a.managed_by_env?'✓ On · set by environment':a.enabled?'✓ On · braid.toml':'○ Off · open access';b.className='chip'+(a.enabled?' good':'');
+}
+const seg=(id,key,lbl,cur,opts,help)=>`<div class="fld"><span class="lbl" id="l-${id}-${key}">${lbl}</span><div class="seg" role="radiogroup" aria-labelledby="l-${id}-${key}" data-path="models.${id}.${key}" data-kind="seg">${opts.map(([v,t])=>`<label><input type="radio" name="${id}-${key}" value="${v}"${cur===v?' checked':''}><span>${t}</span></label>`).join('')}</div><small>${help}</small></div>`;
+const num=(path,lbl,val,o={})=>`<label class="fld"><span class="lbl">${lbl}</span><input type="number" inputmode="decimal" data-path="${path}" data-kind="${o.kind||'int'}"${o.nul?' data-null':''}${o.min!=null?` min="${o.min}"`:''}${o.max!=null?` max="${o.max}"`:''} step="${o.step||1}" value="${val==null?'':esc(val)}" placeholder="${esc(o.ph||'')}"/>${o.help?`<small>${o.help}</small>`:''}</label>`;
+function limitsHtml(id,lim){
+  const p=k=>`models.${id}.limits.${k}`;
+  if(id==='sam31')return num(p('max_sessions'),'Max sessions',lim.max_sessions??4,{min:1,max:32,help:'Concurrent image sessions.'})+
+    `<label class="sw fld"><input type="checkbox" data-path="${p('enable_pcs')}" data-kind="bool"${lim.enable_pcs!==false?' checked':''}><span>Open-vocab PCS<small>Off = PVS only.</small></span></label>`;
+  if(id==='breeze2')return num(p('max_duration_sec'),'Max duration (s)',lim.max_duration_sec??120,{kind:'float',min:5,max:600,step:'any'})+num(p('max_chars'),'Max characters',lim.max_chars??4000,{min:100,max:20000});
+  return num(p('max_duration_sec'),'Max duration (s)',lim.max_duration_sec??240,{kind:'float',min:5,max:600,step:'any'})+num(p('default_steps'),'Default steps',lim.default_steps??(id==='ace'?9:8),{min:2,max:32});
+}
+function cardHtml(m){
+  const id=m.id,mc=cfg.models[id]||{},lim=mc.limits||{};
+  return `<article class="card" id="card-${esc(id)}" data-id="${esc(id)}">
+    <div class="chead"><div><h3>${esc(m.display_name)}</h3><p class="desc">${esc(m.description)}</p></div><span class="chip" data-r="chip"></span></div>
+    <div class="meta" data-r="meta"></div>
+    <div data-r="dl" hidden><div class="dltxt" data-r="dltxt"></div><div class="bar dlb" aria-hidden="true"><i data-r="dlbar"></i></div></div>
+    <p class="err" data-r="err" role="alert" hidden></p>
+    <div class="ctrls">
+      ${seg(id,'residency','Residency',mc.residency==='hot'?'hot':'cold',[['hot','Hot'],['cold','Cold']],'Hot stays in GPU memory. Cold loads on demand.')}
+      ${seg(id,'profile','Profile',mc.profile==='hp'?'hp':'ms',[['ms','Max-Speed'],['hp','High-Precision']],'Speed and memory vs. fidelity.')}
+      <label class="sw fld"><input type="checkbox" data-path="models.${esc(id)}.enabled" data-kind="bool"${mc.enabled?' checked':''}><span>Enabled</span></label>
+    </div>
+    <div class="actions" data-r="actions"></div>
+    <details><summary>Limits &amp; storage</summary>
+      <div class="row">${num(`models.${id}.evict_after_sec`,'Idle eviction (s)',mc.evict_after_sec,{nul:1,min:10,ph:cfg.scheduler.default_evict_after_sec+' (global)',help:'Blank uses the global value.'})}${limitsHtml(id,lim)}</div>
+      <div class="more"><span>HF: <code>${esc(m.hf_repo)}</code></span><span data-r="more"></span></div>
+    </details></article>`;
+}
+function applyConfig(d){
+  const open=[...document.querySelectorAll('details[open]')].map(x=>x.closest('.card')?.id).filter(Boolean);
+  cfg=d.config;lastCfg=JSON.stringify(cfg);lastIds=d.models.map(m=>m.id).join();F.clear();
+  const env=!!(d.auth&&d.auth.managed_by_env);
+  for(const [id,p] of [['maxSlots','scheduler.max_concurrent_slots'],['maxQueued','scheduler.max_queued_jobs'],['defaultEvict','scheduler.default_evict_after_sec'],['gttBudget','scheduler.gtt_budget_gib'],['cfgApiToken','server.api_token']]){
+    const e=$(id);e.dataset.path=p;e.value=getPath(cfg,p)??'';
+    if(id==='cfgApiToken'){e.disabled=env;e.type='password';e.placeholder=env?'Locked by BRAID_API_TOKEN / BRAID_API_TOKEN_FILE':'Blank = auth off'}
+    reg(e);
+  }
+  for(const b of ['genTokenBtn','clearTokenBtn'])$(b).disabled=env;
+  $('browserKey').value=getKey();
+  $('modelsGrid').innerHTML=d.models.map(cardHtml).join('');
+  $('modelsGrid').querySelectorAll('[data-path]').forEach(reg);
+  for(const id of open){const c=$(id);if(c)c.querySelector('details').open=true}
+  for(const k in sigs)delete sigs[k];
+  refreshBar();
+}
+function mstate(m){const dl=m.download;
+  if(m.loading)return'loading';if(dl&&dl.state==='downloading')return'dling';if(m.loaded)return'loaded';
+  if(!m.downloaded)return dl&&dl.state==='failed'?'dlfail':'nodl';return'ready'}
+const isArmed=(id,a)=>(armed[id+a]||0)>Date.now();
+const btn=(id,act,label,cls)=>`<button type="button" class="btn ${cls||''}" data-id="${esc(id)}" data-act="${act}">${label}</button>`;
+function updateCards(d){
+  for(const m of d.models){
+    const card=$('card-'+m.id);if(!card)continue;
+    const q=k=>card.querySelector(`[data-r=${k}]`),st=mstate(m),dl=m.download;
+    const pct=dl&&dl.bytes_total>0?Math.min(100,Math.floor(100*dl.bytes_done/dl.bytes_total)):null;
+    const [c,t]={loading:['warn','◌ Loading…'],dling:['warn','↓ Downloading'+(pct==null?'…':' '+pct+'%')],loaded:['good','✓ Loaded'],ready:['','● On disk'],nodl:['','○ Not downloaded'],dlfail:['bad','✕ Download failed']}[st];
+    q('chip').className='chip '+c;q('chip').textContent=t;
+    let meta=`GTT ~${m.est_gtt_gib} GiB · Disk ~${m.est_disk_gib} GiB`;
+    if(m.loaded&&m.residency==='cold'&&m.idle_sec!=null)meta+=` · idle ${m.idle_sec}s / ${m.evict_after_sec}s`;
+    if(m.in_flight)meta+=` · ${m.in_flight} in use`;q('meta').textContent=meta;
+    q('dl').hidden=st!=='dling';
+    if(st==='dling'){q('dltxt').textContent=`${dl.current_file} (${dl.files_done}/${dl.files_total})`+(dl.bytes_total?` · ${gib(dl.bytes_done)} of ${gib(dl.bytes_total)} GiB`:'');q('dlbar').style.transform=`scaleX(${pct==null?.1:pct/100})`}
+    const e=cardErr[m.id]||m.last_error||(st==='dlfail'&&dl.error)||'';q('err').hidden=!e;q('err').textContent=e?'Error: '+e:'';
+    const ev=isArmed(m.id,'evict'),rd=isArmed(m.id,'download'),sig=st+ev+rd+m.downloaded;
+    if(sigs[m.id]!==sig){sigs[m.id]=sig;
+      q('actions').innerHTML={nodl:btn(m.id,'download','Download','primary'),dlfail:btn(m.id,'download','Retry download','primary'),dling:'<button type="button" class="btn" disabled>Downloading…</button>',
+        ready:btn(m.id,'load','Load','primary'),loading:'<button type="button" class="btn" disabled>Loading…</button>',
+        loaded:btn(m.id,'evict',ev?'Confirm unload':'Unload',ev?'danger armed':'')}[st];
+      q('more').innerHTML=m.downloaded&&st!=='dling'?btn(m.id,'download',rd?'Confirm re-download':'Re-download',rd?'danger armed':'ghost'):'';
     }
-    if (!r.ok) { toast('API error: HTTP ' + r.status); return; }
-    document.getElementById('authBanner').style.display = 'none';
-    const d = await r.json();
-    document.getElementById('gttVal').textContent = `${d.memory.gtt_used_gib} / ${d.memory.gtt_total_gib} GiB`;
-    document.getElementById('gttSub').textContent = `Process CPU RSS: ${d.memory.proc_rss_mib} MiB`;
-    document.getElementById('ramVal').textContent = `${d.memory.host_avail_gib} GiB`;
-    document.getElementById('ramSub').textContent = `of ${d.memory.host_total_gib} GiB unified RAM`;
-    document.getElementById('slotVal').textContent = `${d.scheduler.active_slots} / ${d.scheduler.max_concurrent_slots}`;
-    document.getElementById('slotSub').textContent = `Queued: ${d.scheduler.queued_high} high, ${d.scheduler.queued_normal} normal`;
-    const loadedCount = d.models.filter(m => m.loaded).length;
-    document.getElementById('loadedVal').textContent = `${loadedCount} / ${d.models.length}`;
-
-    const authBadge = document.getElementById('authStatusBadge');
-    const authEnabled = d.auth && d.auth.enabled;
-    const envManaged = d.auth && d.auth.managed_by_env;
-    authBadge.textContent = envManaged ? 'ON (Managed by ENV / Secret File)' : authEnabled ? 'ON (Configured in braid.toml)' : 'OFF (Open)';
-    authBadge.className = 'badge ' + (authEnabled ? 'good' : '');
-
-    if (!dirty) {
-      currentConfig = d.config;
-      document.getElementById('maxSlots').value = d.config.scheduler.max_concurrent_slots;
-      document.getElementById('maxQueued').value = d.config.scheduler.max_queued_jobs;
-      document.getElementById('defaultEvict').value = d.config.scheduler.default_evict_after_sec;
-      document.getElementById('gttBudget').value = d.config.scheduler.gtt_budget_gib ?? '';
-      const tokEl = document.getElementById('cfgApiToken');
-      tokEl.value = d.config.server.api_token ?? '';
-      tokEl.disabled = !!envManaged;
-      document.getElementById('genTokenBtn').disabled = !!envManaged;
-      document.getElementById('clearTokenBtn').disabled = !!envManaged;
-      if (envManaged) {
-        tokEl.placeholder = 'Locked by BRAID_API_TOKEN / BRAID_API_TOKEN_FILE env';
-      }
-      renderModels(d.models, d.config);
-    } else {
-      updateBadgesOnly(d.models);
-    }
-  } catch (e) { console.error(e); }
-}
-
-function generateToken() {
-  const bytes = new Uint8Array(32);
-  crypto.getRandomValues(bytes);
-  const hex = Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
-  document.getElementById('cfgApiToken').value = hex;
-  dirty = true;
-  toast('Generated new token — click Save & Apply Config to activate');
-}
-
-function clearToken() {
-  document.getElementById('cfgApiToken').value = '';
-  dirty = true;
-  toast('Token cleared — click Save & Apply Config to disable auth');
-}
-
-function renderModels(models, cfg) {
-  const grid = document.getElementById('modelsGrid');
-  grid.innerHTML = '';
-  for (const m of models) {
-    const mc = cfg.models[m.id] || {};
-    const lim = mc.limits || {};
-    const stateBadge = m.loaded ? '<span class="badge good">LOADED</span>'
-      : m.loading ? '<span class="badge warn">LOADING...</span>'
-      : '<span class="badge">UNLOADED</span>';
-    const dlBadge = m.downloaded ? '<span class="badge good">ON DISK</span>'
-      : (m.download && m.download.state === 'downloading') ? '<span class="badge warn">DOWNLOADING</span>'
-      : '<span class="badge">NOT DOWNLOADED</span>';
-    const idleStr = m.idle_sec != null ? ` · idle ${m.idle_sec}s / ${m.evict_after_sec}s` : '';
-
-    let limitInputs = '';
-    if (m.id === 'sam31') {
-      limitInputs = `
-        <label>Max Sessions<input data-m="${m.id}" data-lim="max_sessions" type="number" min="1" max="32" value="${lim.max_sessions ?? 4}"/></label>
-        <label>Open-Vocab PCS<select data-m="${m.id}" data-lim="enable_pcs"><option value="true" ${lim.enable_pcs !== false ? 'selected' : ''}>Enabled</option><option value="false" ${lim.enable_pcs === false ? 'selected' : ''}>PVS Only</option></select></label>`;
-    } else if (m.id === 'breeze2') {
-      limitInputs = `
-        <label>Max Duration (s)<input data-m="${m.id}" data-lim="max_duration_sec" type="number" min="5" max="600" value="${lim.max_duration_sec ?? 120}"/></label>
-        <label>Max Chars<input data-m="${m.id}" data-lim="max_chars" type="number" min="100" max="20000" value="${lim.max_chars ?? 4000}"/></label>`;
-    } else {
-      limitInputs = `
-        <label>Max Duration (s)<input data-m="${m.id}" data-lim="max_duration_sec" type="number" min="5" max="600" value="${lim.max_duration_sec ?? 240}"/></label>
-        <label>Default Steps<input data-m="${m.id}" data-lim="default_steps" type="number" min="2" max="32" value="${lim.default_steps ?? (m.id==='ace'?9:8)}"/></label>`;
-    }
-
-    let dlBar = '';
-    if (m.download && m.download.state === 'downloading') {
-      const pct = m.download.bytes_total > 0 ? Math.min(100, Math.round(100 * m.download.bytes_done / m.download.bytes_total)) : 10;
-      dlBar = `<div style="font-size:11px;color:var(--accent)">Downloading ${m.download.current_file} (${m.download.files_done}/${m.download.files_total}) — ${pct}%</div><div class="bar"><div style="width:${pct}%"></div></div>`;
-    }
-    const errLine = m.last_error ? `<div style="font-size:11px;color:var(--bad)">Error: ${m.last_error}</div>` : '';
-
-    const card = document.createElement('div');
-    card.className = 'mcard';
-    card.innerHTML = `
-      <div class="mhead">
-        <div>
-          <h3>${m.display_name}</h3>
-          <div class="desc">${m.description}</div>
-          <div class="desc">HF: <code>${m.hf_repo}</code> · Disk ~${m.est_disk_gib} GiB · GTT ~${m.est_gtt_gib} GiB${idleStr}</div>
-        </div>
-        <div class="badges" id="badges-${m.id}">${stateBadge}${dlBadge}</div>
-      </div>
-      ${dlBar}${errLine}
-      <div class="row">
-        <label>Enabled
-          <select data-m="${m.id}" data-f="enabled">
-            <option value="true" ${mc.enabled ? 'selected' : ''}>Enabled</option>
-            <option value="false" ${!mc.enabled ? 'selected' : ''}>Disabled</option>
-          </select>
-        </label>
-        <label>Profile
-          <select data-m="${m.id}" data-f="profile">
-            <option value="ms" ${mc.profile==='ms'?'selected':''}>Max-Speed</option>
-            <option value="hp" ${mc.profile==='hp'?'selected':''}>High-Precision</option>
-          </select>
-        </label>
-        <label>Residency
-          <select data-m="${m.id}" data-f="residency">
-            <option value="hot" ${mc.residency==='hot'?'selected':''}>Hot (Pinned)</option>
-            <option value="cold" ${mc.residency==='cold'?'selected':''}>Cold (Auto-Evict)</option>
-          </select>
-        </label>
-        <label>Evict Override (s)
-          <input data-m="${m.id}" data-f="evict_after_sec" type="number" min="10" placeholder="Global" value="${mc.evict_after_sec ?? ''}"/>
-        </label>
-      </div>
-      <div class="row">${limitInputs}</div>
-      <div class="actions">
-        <button onclick="modelAction('${m.id}','download')">Download from HF</button>
-        <button onclick="modelAction('${m.id}','load')">Load Now</button>
-        <button class="danger" onclick="modelAction('${m.id}','evict')">Evict</button>
-      </div>`;
-    card.querySelectorAll('input,select').forEach(el => el.addEventListener('change', () => dirty = true));
-    grid.appendChild(card);
   }
 }
-
-function updateBadgesOnly(models) {
-  for (const m of models) {
-    const el = document.getElementById('badges-' + m.id);
-    if (!el) continue;
-    const stateBadge = m.loaded ? '<span class="badge good">LOADED</span>'
-      : m.loading ? '<span class="badge warn">LOADING...</span>' : '<span class="badge">UNLOADED</span>';
-    const dlBadge = m.downloaded ? '<span class="badge good">ON DISK</span>'
-      : (m.download && m.download.state === 'downloading') ? '<span class="badge warn">DOWNLOADING</span>'
-      : '<span class="badge">NOT DOWNLOADED</span>';
-    el.innerHTML = stateBadge + dlBadge;
-  }
+function render(d){
+  status=d;renderStats(d);
+  const j=JSON.stringify(d.config),ids=d.models.map(m=>m.id).join();
+  if(!F.size||(dirtyCount()===0&&(j!==lastCfg||ids!==lastIds)))applyConfig(d);
+  updateCards(d);
+}
+async function fetchStatus(){
+  if(fetching)return;fetching=true;
+  try{
+    const r=await api('/v1/admin/status');
+    if(r.status===401){setLive('err','Locked — token required');return}
+    if(!r.ok){setLive('err','Server error: HTTP '+r.status);return}
+    const d=await r.json();$('lock').hidden=true;lastOk=Date.now();setLive('ok','Live');render(d);tickLive();
+  }catch(e){setLive('err','Offline — retrying')}
+  finally{fetching=false}
 }
 
-async function saveConfig() {
-  if (!currentConfig) return;
-  const cfg = JSON.parse(JSON.stringify(currentConfig));
-  cfg.scheduler.max_concurrent_slots = parseInt(document.getElementById('maxSlots').value, 10) || 1;
-  cfg.scheduler.max_queued_jobs = parseInt(document.getElementById('maxQueued').value, 10) || 16;
-  cfg.scheduler.default_evict_after_sec = parseInt(document.getElementById('defaultEvict').value, 10) || 300;
-  const gb = document.getElementById('gttBudget').value.trim();
-  cfg.scheduler.gtt_budget_gib = gb ? parseFloat(gb) : null;
-  const tokEl = document.getElementById('cfgApiToken');
-  if (!tokEl.disabled) {
-    const newTok = tokEl.value.trim();
-    cfg.server.api_token = newTok || null;
-  }
-
-  document.querySelectorAll('[data-m]').forEach(el => {
-    const m = el.dataset.m;
-    if (!cfg.models[m]) cfg.models[m] = { limits: {} };
-    if (el.dataset.f) {
-      const f = el.dataset.f;
-      if (f === 'enabled') cfg.models[m].enabled = (el.value === 'true');
-      else if (f === 'evict_after_sec') cfg.models[m].evict_after_sec = el.value.trim() ? parseInt(el.value, 10) : null;
-      else cfg.models[m][f] = el.value;
-    } else if (el.dataset.lim) {
-      const l = el.dataset.lim;
-      if (l === 'enable_pcs') cfg.models[m].limits[l] = (el.value === 'true');
-      else if (l === 'max_duration_sec') cfg.models[m].limits[l] = parseFloat(el.value);
-      else cfg.models[m].limits[l] = parseInt(el.value, 10);
-    }
-  });
-
-  const r = await fetch('/v1/admin/config', { method: 'PUT', headers: headers(), body: JSON.stringify(cfg) });
-  if (r.ok) {
-    if (!tokEl.disabled) {
-      const nt = cfg.server.api_token || '';
-      document.getElementById('apiToken').value = nt;
-      if (nt) localStorage.setItem('braid_api_token', nt);
-      else localStorage.removeItem('braid_api_token');
-    }
-    dirty = false;
-    toast('Configuration saved & applied');
-    fetchStatus();
-  }
-  else { toast('Save failed: HTTP ' + r.status); }
+/* ---- actions ---- */
+async function save(){
+  if(saving||!cfg)return;
+  for(const f of F.values())if(f.el.checkValidity&&!f.el.checkValidity()){f.el.closest('details')?.setAttribute('open','');f.el.reportValidity();return}
+  const out=JSON.parse(JSON.stringify(cfg));for(const [p,f] of F)setPath(out,p,read(f));
+  saving=true;refreshBar();
+  try{
+    const r=await api('/v1/admin/config',{method:'PUT',body:JSON.stringify(out)});
+    if(!r.ok){const j=await r.json().catch(()=>({}));throw new Error(j.error||'HTTP '+r.status)}
+    const j=await r.json();
+    if(F.has('server.api_token')){setKey(out.server.api_token||'');$('browserKey').value=getKey()}
+    status.config=j.config||out;applyConfig(status);toast('Configuration saved and applied');fetchStatus();
+  }catch(e){const b=$('barErr');b.textContent='Save failed: '+e.message+' — your changes are kept. Try again.';b.hidden=false;toast('Save failed: '+e.message,'err')}
+  finally{saving=false;refreshBar()}
 }
-
-async function modelAction(id, action) {
-  const r = await fetch(`/v1/admin/models/${id}/${action}`, { method: 'POST', headers: headers() });
-  const j = await r.json().catch(() => ({}));
-  if (r.ok) { toast(`${id}: ${action} ok`); fetchStatus(); }
-  else { toast(`Error: ${j.error || r.status}`); }
+async function modelAction(id,act){
+  try{
+    const r=await api(`/v1/admin/models/${id}/${act}`,{method:'POST'}),j=await r.json().catch(()=>({}));
+    if(!r.ok)throw new Error(j.error||'HTTP '+r.status);
+    delete cardErr[id];toast(`${id}: ${{download:'download started',load:'loading',evict:'unloaded'}[act]}`);
+  }catch(e){cardErr[id]=e.message;setTimeout(()=>{delete cardErr[id]},8000);toast(`${id}: ${e.message}`,'err')}
+  delete sigs[id];fetchStatus();
 }
-
-const savedTok = localStorage.getItem('braid_api_token');
-if (savedTok) document.getElementById('apiToken').value = savedTok;
-document.getElementById('apiToken').addEventListener('input', (e) => {
-  const v = e.target.value.trim();
-  if (v) localStorage.setItem('braid_api_token', v);
-  else localStorage.removeItem('braid_api_token');
-  fetchStatus();
+$('modelsGrid').addEventListener('click',e=>{
+  const b=e.target.closest('[data-act]');if(!b)return;
+  const {id,act}=b.dataset,redo=act==='download'&&!!b.closest('[data-r=more]');
+  if((act==='evict'||redo)&&!isArmed(id,act)){
+    armed[id+act]=Date.now()+3500;delete sigs[id];updateCards(status);
+    setTimeout(()=>{delete sigs[id];updateCards(status)},3600);return;
+  }
+  delete armed[id+act];b.disabled=true;modelAction(id,act);
 });
-['maxSlots','maxQueued','defaultEvict','gttBudget','cfgApiToken'].forEach(id =>
-  document.getElementById(id).addEventListener('change', () => dirty = true)
-);
+$('saveBtn').addEventListener('click',save);
+$('discardBtn').addEventListener('click',()=>{applyConfig(status);toast('Changes discarded')});
+$('genTokenBtn').addEventListener('click',()=>{const a=new Uint8Array(32);crypto.getRandomValues(a);const t=$('cfgApiToken');t.value=[...a].map(x=>x.toString(16).padStart(2,'0')).join('');t.type='text';t.dispatchEvent(new Event('input',{bubbles:true}));toast('New token generated — Save & apply to activate it')});
+$('clearTokenBtn').addEventListener('click',()=>{const t=$('cfgApiToken');t.value='';t.dispatchEvent(new Event('input',{bubbles:true}));toast('Token cleared — Save & apply to turn auth off')});
+$('forgetKey').addEventListener('click',()=>{setKey('');$('browserKey').value='';fetchStatus()});
+let kt=0;$('browserKey').addEventListener('input',e=>{setKey(e.target.value);clearTimeout(kt);kt=setTimeout(fetchStatus,400)});
+$('lockForm').addEventListener('submit',e=>{e.preventDefault();setKey($('lockKey').value);$('browserKey').value=getKey();fetchStatus()});
+document.addEventListener('click',e=>{
+  const r=e.target.closest('[data-reveal]'),c=e.target.closest('[data-copy]');
+  if(r){const i=$(r.dataset.reveal),show=i.type==='password';i.type=show?'text':'password';r.textContent=show?'Hide':'Show';r.setAttribute('aria-pressed',show)}
+  if(c){const i=$(c.dataset.copy),v=i.value;if(!v)return;
+    const done=()=>toast('Copied');
+    if(navigator.clipboard&&isSecureContext)navigator.clipboard.writeText(v).then(done,()=>toast('Copy failed','err'));
+    else{const t=i.type;i.type='text';i.select();let ok=false;try{ok=document.execCommand('copy')}catch(_){}i.type=t;ok?done():toast('Copy failed — select and copy manually','err')}}
+});
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)fetchStatus()});
+
 fetchStatus();
-setInterval(fetchStatus, 3000);
+setInterval(()=>{if(!document.hidden)fetchStatus()},3000);
+setInterval(tickLive,1000);
 </script>
 </body>
 </html>

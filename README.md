@@ -43,7 +43,7 @@ See [all benchmarks](docs/BENCHMARKS.md) for test conditions, High-Precision res
 - **Global & Per-Model Eviction Timer:** Single `default_evict_after_sec` with per-model `evict_after_sec` overrides, plus an optional `gtt_budget_gib` guard that auto-evicts LRU idle cold models before loading a new one.
 - **Priority GPU Scheduler & Slots:** Configurable `max_concurrent_slots` and `max_queued_jobs`. Interactive vision/TTS requests (`High` priority) preempt queued music renders (`Normal` priority).
 - **Per-Model Generation Limits:** Configure `max_duration_sec`, `max_chars`, `max_sessions`, `enable_pcs`, `default_steps`, and `max_ctx` per model.
-- **Built-in Web UI (`/`):** Live Strix Halo GTT/RAM telemetry, one-click Hugging Face downloads with progress bars, hot/cold toggles, eviction & slot controls, and live `braid.toml` persistence.
+- **Built-in Web UI (`/`):** One dependency-free page (~10 KB gzipped, embedded in the binary, strict CSP, no external requests). Live GTT/RAM/slot/queue telemetry with a near-limit indicator, one primary action per model state (Download / Load / Unload, with confirmation for Unload and Re-download), Hot/Cold and Max-Speed/High-Precision toggles, per-model limits, a sticky unsaved-changes bar with Discard and Save & apply, separate browser-key and server-token fields (both masked), and a phone-friendly layout. Browser test: `python3 tests/ui_test.py` (needs `pip install playwright` and Chrome).
 
 ## Quick Start (Strix Halo Linux)
 

@@ -1,0 +1,8 @@
+.git
+.hermes
+design
+target
+data
+*.md
+!README.md
+tests

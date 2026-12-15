@@ -8,3 +8,4 @@ data/
 *.pcm
 .DS_Store
 *.token
+tests/shots/
