@@ -430,6 +430,32 @@ impl Yue2Engine {
         }
         Ok(lat)
     }
+
+    pub fn nar_synthesize_cached(
+        &mut self,
+        ar_length: usize,
+        noise: &[f32],
+        frames: usize,
+        steps: i32,
+    ) -> Result<Vec<f32>, String> {
+        let mut lat = vec![0.0f32; frames * 64];
+        let rc = unsafe {
+            halo_yue2_nar_synthesize(
+                self.ptr,
+                std::ptr::null(),
+                ar_length as c_int,
+                noise.as_ptr(),
+                frames as c_int,
+                steps,
+                0,
+                lat.as_mut_ptr(),
+            )
+        };
+        if rc != 0 {
+            return Err("halo_yue2_nar_synthesize (cached KV) failed".to_string());
+        }
+        Ok(lat)
+    }
 }
 
 impl Drop for Yue2Engine {

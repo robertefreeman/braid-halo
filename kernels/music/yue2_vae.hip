@@ -22,6 +22,7 @@
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #define YV_HIP_CHECK(call)                                                      \
@@ -255,11 +256,24 @@ static void free_conv(ConvW& c) {
 
 } // namespace
 
+struct VaeGemmPlan {
+    hipblasLtMatmulDesc_t desc = nullptr;
+    hipblasLtMatrixLayout_t layA = nullptr;
+    hipblasLtMatrixLayout_t layB = nullptr;
+    hipblasLtMatrixLayout_t layC = nullptr;
+    hipblasLtMatmulAlgo_t algo{};
+};
+
+static inline uint64_t vae_plan_key(int M, int N, int K) {
+    return (static_cast<uint64_t>(M) << 42) | (static_cast<uint64_t>(N) << 21) | static_cast<uint64_t>(K);
+}
+
 struct HaloYue2Vae {
     hipStream_t stream = nullptr;
     hipblasLtHandle_t lt = nullptr;
     void* lt_ws = nullptr;
     size_t lt_ws_bytes = 32 * 1024 * 1024;
+    std::unordered_map<uint64_t, VaeGemmPlan> gemm_cache;
 
     ConvW conv_in;
     StageW stages[kNumStages];
@@ -293,35 +307,41 @@ struct HaloYue2Vae {
     // Row-major C[M, N] (F32) = A[M, K] (FP16) * B[K, N] (FP16)
     // In col-major hipBLASLt: C_cm[N, M] = B_cm[N, K] * A_cm[K, M]
     int gemm_fp16_f32(const __half* A, const __half* B, float* C, int M, int N, int K) {
-        hipblasLtMatmulDesc_t op = nullptr;
-        hipblasLtMatrixLayout_t layA = nullptr, layB = nullptr, layC = nullptr;
-        hipblasLtMatmulPreference_t pref = nullptr;
-        hipblasOperation_t transN = HIPBLAS_OP_N;
-        YV_LT_CHECK(hipblasLtMatmulDescCreate(&op, HIPBLAS_COMPUTE_32F, HIP_R_32F));
-        YV_LT_CHECK(hipblasLtMatmulDescSetAttribute(op, HIPBLASLT_MATMUL_DESC_TRANSA, &transN, sizeof(transN)));
-        YV_LT_CHECK(hipblasLtMatmulDescSetAttribute(op, HIPBLASLT_MATMUL_DESC_TRANSB, &transN, sizeof(transN)));
-        // B_cm is [N, K] col-major (ld=N), A_cm is [K, M] col-major (ld=K), C_cm is [N, M] col-major (ld=N)
-        YV_LT_CHECK(hipblasLtMatrixLayoutCreate(&layB, HIP_R_16F, N, K, N));
-        YV_LT_CHECK(hipblasLtMatrixLayoutCreate(&layA, HIP_R_16F, K, M, K));
-        YV_LT_CHECK(hipblasLtMatrixLayoutCreate(&layC, HIP_R_32F, N, M, N));
-        YV_LT_CHECK(hipblasLtMatmulPreferenceCreate(&pref));
-        YV_LT_CHECK(hipblasLtMatmulPreferenceSetAttribute(pref, HIPBLASLT_MATMUL_PREF_MAX_WORKSPACE_BYTES, &lt_ws_bytes, sizeof(lt_ws_bytes)));
+        const uint64_t key = vae_plan_key(M, N, K);
+        auto it = gemm_cache.find(key);
+        if (it == gemm_cache.end()) {
+            VaeGemmPlan p{};
+            hipblasLtMatmulPreference_t pref = nullptr;
+            hipblasOperation_t transN = HIPBLAS_OP_N;
+            YV_LT_CHECK(hipblasLtMatmulDescCreate(&p.desc, HIPBLAS_COMPUTE_32F, HIP_R_32F));
+            YV_LT_CHECK(hipblasLtMatmulDescSetAttribute(p.desc, HIPBLASLT_MATMUL_DESC_TRANSA, &transN, sizeof(transN)));
+            YV_LT_CHECK(hipblasLtMatmulDescSetAttribute(p.desc, HIPBLASLT_MATMUL_DESC_TRANSB, &transN, sizeof(transN)));
+            // B_cm is [N, K] col-major (ld=N), A_cm is [K, M] col-major (ld=K), C_cm is [N, M] col-major (ld=N)
+            YV_LT_CHECK(hipblasLtMatrixLayoutCreate(&p.layB, HIP_R_16F, N, K, N));
+            YV_LT_CHECK(hipblasLtMatrixLayoutCreate(&p.layA, HIP_R_16F, K, M, K));
+            YV_LT_CHECK(hipblasLtMatrixLayoutCreate(&p.layC, HIP_R_32F, N, M, N));
+            YV_LT_CHECK(hipblasLtMatmulPreferenceCreate(&pref));
+            YV_LT_CHECK(hipblasLtMatmulPreferenceSetAttribute(pref, HIPBLASLT_MATMUL_PREF_MAX_WORKSPACE_BYTES, &lt_ws_bytes, sizeof(lt_ws_bytes)));
 
-        hipblasLtMatmulHeuristicResult_t heur{};
-        int returned = 0;
-        YV_LT_CHECK(hipblasLtMatmulAlgoGetHeuristic(lt, op, layB, layA, layC, layC, pref, 1, &heur, &returned));
-        if (returned == 0) {
-            std::fprintf(stderr, "[yue2_vae] no hipBLASLt heuristic for M=%d N=%d K=%d\n", M, N, K);
-            return -1;
+            hipblasLtMatmulHeuristicResult_t heur{};
+            int returned = 0;
+            YV_LT_CHECK(hipblasLtMatmulAlgoGetHeuristic(lt, p.desc, p.layB, p.layA, p.layC, p.layC, pref, 1, &heur, &returned));
+            (void)hipblasLtMatmulPreferenceDestroy(pref);
+            if (returned == 0) {
+                (void)hipblasLtMatrixLayoutDestroy(p.layC);
+                (void)hipblasLtMatrixLayoutDestroy(p.layA);
+                (void)hipblasLtMatrixLayoutDestroy(p.layB);
+                (void)hipblasLtMatmulDescDestroy(p.desc);
+                std::fprintf(stderr, "[yue2_vae] no hipBLASLt heuristic for M=%d N=%d K=%d\n", M, N, K);
+                return -1;
+            }
+            p.algo = heur.algo;
+            it = gemm_cache.emplace(key, p).first;
         }
+        const VaeGemmPlan& p = it->second;
         float alpha = 1.0f, beta = 0.0f;
-        YV_LT_CHECK(hipblasLtMatmul(lt, op, &alpha, B, layB, A, layA, &beta, C, layC, C, layC, &heur.algo, lt_ws, lt_ws_bytes, stream));
-
-        (void)hipblasLtMatmulPreferenceDestroy(pref);
-        (void)hipblasLtMatrixLayoutDestroy(layC);
-        (void)hipblasLtMatrixLayoutDestroy(layA);
-        (void)hipblasLtMatrixLayoutDestroy(layB);
-        (void)hipblasLtMatmulDescDestroy(op);
+        YV_LT_CHECK(hipblasLtMatmul(lt, p.desc, &alpha, B, p.layB, A, p.layA, &beta, C, p.layC, C, p.layC,
+                                    &p.algo, lt_ws, lt_ws_bytes, stream));
         return 0;
     }
 
@@ -492,6 +512,13 @@ void halo_yue2_vae_destroy(HaloYue2Vae* v) {
     if (v->d_buf_c) (void)hipFree(v->d_buf_c);
     if (v->d_col_h) (void)hipFree(v->d_col_h);
     if (v->d_col_f) (void)hipFree(v->d_col_f);
+    for (auto& kv : v->gemm_cache) {
+        if (kv.second.layC) (void)hipblasLtMatrixLayoutDestroy(kv.second.layC);
+        if (kv.second.layA) (void)hipblasLtMatrixLayoutDestroy(kv.second.layA);
+        if (kv.second.layB) (void)hipblasLtMatrixLayoutDestroy(kv.second.layB);
+        if (kv.second.desc) (void)hipblasLtMatmulDescDestroy(kv.second.desc);
+    }
+    v->gemm_cache.clear();
     if (v->lt_ws) (void)hipFree(v->lt_ws);
     if (v->lt) (void)hipblasLtDestroy(v->lt);
     if (v->stream) (void)hipStreamDestroy(v->stream);

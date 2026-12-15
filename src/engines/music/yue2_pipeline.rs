@@ -391,21 +391,54 @@ impl Yue2Pipeline {
         let noise = box_muller_noise(codec_tokens.len() * 64, req.seed);
         let max_chunk_frames = (8192usize.saturating_sub(prefix.len() + 4) / 2).max(256);
         let mut all_latents: Vec<f32> = Vec::with_capacity(codec_tokens.len() * 64);
-        let mut a = 0usize;
-        while a < codec_tokens.len() {
-            let b = (a + max_chunk_frames).min(codec_tokens.len());
-            let mut ar_seq = Vec::with_capacity(prefix.len() + (b - a) + 1);
-            ar_seq.extend_from_slice(&prefix);
-            ar_seq.extend_from_slice(&codec_tokens[a..b]);
-            ar_seq.push(MUSIC_END);
-            let lat = self.engine.nar_synthesize(
-                &ar_seq,
-                &noise[a * 64..b * 64],
-                b - a,
-                self.nar_steps,
+        if codec_tokens.len() <= max_chunk_frames {
+            // Single-chunk fast path: reuse the live AR KV cache already populated during decode.
+            // If we exited via target_frames (no MUSIC_END decoded yet), decode the last codec token
+            // (if not already decoded) and MUSIC_END to complete KV cache [0..prefix.len()+frames+1).
+            if (pos as usize) < prefix.len() + codec_tokens.len() {
+                if let Some(&last_tok) = codec_tokens.last() {
+                    self.engine.decode_step(last_tok, pos)?;
+                    pos += 1;
+                }
+            }
+            self.engine.decode_step(MUSIC_END, pos)?;
+            pos += 1;
+            // Negative steps selects the AB3 multistep ODE solver (8 intervals = 9 NFE -> 25.14 dB SNR
+            // vs 8-step Midpoint 16 NFE -> 23.95 dB SNR). Keep Midpoint for hp (>12 steps) unless negative.
+            let solver_steps = if self.profile == "yue2-ms" && self.nar_steps > 0 {
+                -self.nar_steps
+            } else {
+                self.nar_steps
+            };
+            let lat = self.engine.nar_synthesize_cached(
+                pos as usize,
+                &noise,
+                codec_tokens.len(),
+                solver_steps,
             )?;
             all_latents.extend_from_slice(&lat);
-            a = b;
+        } else {
+            let solver_steps = if self.profile == "yue2-ms" && self.nar_steps > 0 {
+                -self.nar_steps
+            } else {
+                self.nar_steps
+            };
+            let mut a = 0usize;
+            while a < codec_tokens.len() {
+                let b = (a + max_chunk_frames).min(codec_tokens.len());
+                let mut ar_seq = Vec::with_capacity(prefix.len() + (b - a) + 1);
+                ar_seq.extend_from_slice(&prefix);
+                ar_seq.extend_from_slice(&codec_tokens[a..b]);
+                ar_seq.push(MUSIC_END);
+                let lat = self.engine.nar_synthesize(
+                    &ar_seq,
+                    &noise[a * 64..b * 64],
+                    b - a,
+                    solver_steps,
+                )?;
+                all_latents.extend_from_slice(&lat);
+                a = b;
+            }
         }
         let dit_sec = t_nar.elapsed().as_secs_f64();
 

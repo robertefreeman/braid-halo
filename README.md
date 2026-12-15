@@ -11,7 +11,7 @@ No model weights are baked into the repo or Docker image—select the models you
 | **`sam31`** | Meta **SAM 3.1** (PVS + Open-Vocab PCS) | `W4A4 ConvRot` ViT + `FP16` Dual FPN | Hybrid `FP16` global ViT | `2.06 GiB` | `224 ms` encode · `3.9 ms` click |
 | **`breeze2`** | **Breeze-TTS-2** (3.5B Speech & Voice Design) | Hybrid `U4A16` + `W8A16` TE + `FP16` Vocoder | Full `W8A16` + `FP16` | `3.58 GiB` | **`2.08×` realtime** · `324 ms` PCM TTFA |
 | **`ace`** | **ACE Music V1 Flash** (Text-to-Music) | `U4A16` LM + `BF16` DiT | `W8A16` LM + `BF16` DiT | `7.93 GiB` | [78.30 s for a 3 min vocal](docs/BENCHMARKS.md#warm-generation-time) (warm, `0.44` RTF) |
-| **`yue2`** | **YuE2-3B** (Vocal & Instrumental Music) | `U4A16` AR + `BF16` NAR (`8` steps) | `W8A16` AR + `16` steps | `5.86 GiB` | `0.31–0.55×` RTF (`99.6 s` / 3 min song) |
+| **`yue2`** | **YuE2-3B** (Vocal & Instrumental Music) | `U4A16` AR + `BF16` NAR (`AB3`, 9 NFE + WMMA FA-2) | `W8A16` AR + `16` steps | `5.86 GiB` | `0.22–0.30×` RTF (`54.6 s` / 3 min song) |
 
 See **[`docs/BENCHMARKS.md`](docs/BENCHMARKS.md)** for full `gfx1151` baseline comparisons, quality parity metrics, and all-Hot vs. Cold eviction memory telemetry.
 
@@ -19,7 +19,7 @@ See **[`docs/BENCHMARKS.md`](docs/BENCHMARKS.md)** for full `gfx1151` baseline c
 - **[SAM 3.1 (`docs/models/sam31.md`)](docs/models/sam31.md)** — ConvRot `W4A4` `iu4` WMMA, fused epilogues, pre-RoPE FlashAttention, MIOpen-free FPN, HIP Graphs, 4K GPU crop post-processing
 - **[Breeze-TTS-2 (`docs/models/breeze2.md`)](docs/models/breeze2.md)** — CPU-resident `T5Gemma2` embeddings, `U4A16` CFG-fused `B=2` backbone, single-graph 15-step Hybrid Depth Decoder, MIOpen-free `FP16`/`FP32` vocoder, PCM streaming
 - **[ACE Music V1 Flash (`docs/models/ace.md`)](docs/models/ace.md)** — Looped `Qwen3.5-2B` Gated DeltaNet (`U4A16 g=32` + `F32` states), paired prompt prefill, host-mapped text encoders, native `BF16` DiT and direct 7×7 audio output convolution
-- **[YuE2-3B (`docs/models/yue2.md`)](docs/models/yue2.md)** — `U4A16` AR MoT + Split-K GQA HIP Graph, `hipBLASLt` BF16 WMMA batched NAR attention (`8-step` midpoint), pre-folded Oobleck 1D VAE
+- **[YuE2-3B (`docs/models/yue2.md`)](docs/models/yue2.md)** — `U4A16` AR MoT with 2Q-per-KV Split-K GQA & fused HIP Graph epilogues, single-chunk AR KV reuse, native RDNA 3.5 BF16 WMMA FlashAttention-2 + 9-NFE AB3 NAR solver, cached-plan Oobleck 1D VAE
 
 ## Key Features
 

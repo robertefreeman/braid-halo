@@ -19,7 +19,10 @@ int halo_yue2_prefill(HaloYue2Engine* engine, const int32_t* token_ids, int leng
 int halo_yue2_decode_step(HaloYue2Engine* engine, int32_t token_id, int position);
 int halo_yue2_copy_logits(HaloYue2Engine* engine, float* host_logits, int capacity);
 
-/* noise is row-major FP32 [frames,64], latents is row-major FP32 [frames,64]. */
+/* noise is row-major FP32 [frames,64], latents is row-major FP32 [frames,64].
+ * If ar_tokens == NULL, reuses the live AR KV cache populated by prefill + decode_step
+ * (caller must have already run decode_step for the closing MUSIC_END token).
+ * steps > 0: Midpoint ODE solver (2 * steps NFE); steps < 0: AB3 multistep solver (-steps + 1 NFE). */
 int halo_yue2_nar_synthesize(HaloYue2Engine* engine,
                              const int32_t* ar_tokens, int ar_length,
                              const float* noise, int frames, int steps,

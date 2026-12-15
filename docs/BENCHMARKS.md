@@ -89,14 +89,29 @@ The earlier `audiocpp` Q8_0 (`ggml/HIP`), `hp` and `ms` results below used the s
 
 ## 5. YuE2-3B (`yue2` — Vocal & Instrumental Music)
 
-Baseline: **`audiocpp` Q8_0** (`ggml/HIP`) on the same `gfx1151` host.
+### Matched Warm Kernel & Pipeline Benchmarks (`yue2-ms`, `gfx1151`)
 
-| Prompt | `audiocpp` Q8_0 (baseline) | `yue2` `hp` (`W8A16`, 16 steps) | **`yue2` `ms` (`U4A16`, 8 steps)** | `ms` vs. `audiocpp` | `yue2` `ms` AR Speed |
+Measured warm on `library` (`gfx1151`, ROCm 10.2.0, `pref_len = 80`, no ABC planning) comparing the original `16-NFE` Midpoint + batched `hipBLASLt` attention baseline against the optimized engine (**2Q-per-KV Split-K GQA + fused AR decode epilogues + single-chunk AR KV reuse + 9-NFE AB3 solver + fused BF16 WMMA FlashAttention-2**):
+
+| Track | Previous `yue2-ms` (16 NFE Midpoint) | **Optimized `yue2-ms` (9 NFE AB3 + WMMA FA-2)** | Speedup | Optimized AR Speed | Optimized NAR Time |
 |---|---:|---:|---:|---:|---:|
-| `yue2_vocal_30s` (30 s vocal) | `48.08 s` *(cold, `1.60×`)* | `13.92 s` (`0.46×` RTF) | **`8.77 s`** (`0.29×` RTF) | **`5.48×`** | `152.5 tok/s` |
-| `yue2_vocal_60s` (60 s vocal) | `32.05 s` *(warm, `0.53×`)* | `32.92 s` (`0.55×` RTF) | **`20.41 s`** (`0.34×` RTF) | **`1.57×` warm** | `135.1 tok/s` |
-| `yue2_vocal_180s` (180 s vocal) | — | — | **`99.56 s`** (`0.55×` RTF) | — | `91.0 tok/s` |
+| **30 s** (`750` frames, 1 chunk) | `8.31 s` (`0.277×` RTF) | **`6.48 s`** (`0.216×` RTF) | **`1.28×` (`-22.0%`)** | `163.1 tok/s` | `1.02 s` *(down from `2.67 s`)* |
+| **60 s** (`1500` frames, 1 chunk) | `19.56 s` (`0.326×` RTF) | **`13.22 s`** (`0.220×` RTF) | **`1.48×` (`-32.4%`)** | `157.0 tok/s` | `2.21 s` *(down from `7.20 s`)* |
+| **180 s** (`4500` frames, 2 chunks) | `99.03 s` (`0.550×` RTF) | **`54.57 s`** (`0.303×` RTF) | **`1.81×` (`-44.9%`)** | **`136.9 tok/s`** *(was `91.8`)* | **`17.38 s`** *(down from `45.62 s`)* |
+
+**Live E2E HTTP Verification (`braid-halo:yue2-fast-v1`, with ABC symbolic planning enabled by default):**
+- 30 s vocal (`915` ABC plan tokens + `750` music tokens): `13.44 s` total (`6.39 s` plan, `5.23 s` AR @ `143.5 tok/s`, `1.12 s` NAR, `0.70 s` VAE).
+- 60 s vocal (`1981` ABC plan tokens + `1500` music tokens): `29.82 s` total (`14.03 s` plan, `11.68 s` AR @ `128.4 tok/s`, `2.68 s` NAR, `1.42 s` VAE).
+- 138 s vocal (`1981` ABC plan tokens + `3448` music tokens, natural `MUSIC_END`): `65.32 s` total (`0.474×` RTF; `28.96 s` AR @ `119.1 tok/s`, `19.03 s` NAR, `3.31 s` VAE).
+
+### Historical `audiocpp` Q8_0 Comparison (`gfx1151`)
+
+| Prompt | `audiocpp` Q8_0 (baseline) | `yue2` `hp` (`W8A16`, 16 steps) | `yue2` `ms` (initial) | **`yue2` `ms` (AB3 + FA-2)** |
+|---|---:|---:|---:|---:|
+| `yue2_vocal_30s` (30 s vocal) | `48.08 s` *(cold, `1.60×`)* | `13.92 s` (`0.46×` RTF) | `8.77 s` (`0.29×` RTF) | **`6.48 s`** (`0.22×` RTF, **`7.42×`** vs cold baseline) |
+| `yue2_vocal_60s` (60 s vocal) | `32.05 s` *(warm, `0.53×`)* | `32.92 s` (`0.55×` RTF) | `20.41 s` (`0.34×` RTF) | **`13.22 s`** (`0.22×` RTF, **`2.42×`** warm) |
+| `yue2_vocal_180s` (180 s vocal) | — | — | `99.56 s` (`0.55×` RTF) | **`54.57 s`** (`0.30×` RTF) |
 
 **Memory & Quality:**
-- **GPU Footprint:** **`5.86 GiB`** resident GTT (`~7.2 GiB` peak) vs. **`19.9 GiB`** GTT on `audiocpp` (**`2.8×` smaller**).
-- **Parity:** `hp` AR top-64 logit `cos = 0.999987` (exact argmax), `ms` AR `cos = 0.99966` (exact argmax); NAR `16-step` **`34.66 dB`** SNR (`0.99983` cos) / `8-step` **`23.95 dB`** SNR (`0.99808` cos); Oobleck 1D VAE **`52.76 dB` SNR** (`0.027×` RTF).
+- **GPU Footprint:** **`5.86 GiB`** resident GTT (peak reduced by `~220 MiB` after removing materialized NAR attention score/prob buffers) vs. **`19.9 GiB`** GTT on `audiocpp` (**`>2.8×` smaller**).
+- **Parity:** `hp` AR top-64 logit `cos = 0.999987` (exact argmax), `ms` AR `cos = 0.999658` (exact argmax); NAR `16-step` Midpoint **`34.66 dB`** SNR (`0.99983` cos) / **`8-interval` AB3 (`9 NFE`, `ms`) `25.10 dB` SNR (`0.99847` cos)** — **+1.15 dB higher SNR** than the previous `8-step` Midpoint (`16 NFE`, `23.95 dB` SNR); Oobleck 1D VAE **`52.76 dB` SNR** (`0.027×` RTF).
