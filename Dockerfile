@@ -16,6 +16,7 @@ RUN make -C kernels clean && make -C kernels -j4 all
 COPY Cargo.toml build.rs ./
 COPY src/ src/
 COPY web/ web/
+COPY docker/ docker/
 
 ENV HALO_KERNELS_DIR=/build/kernels \
     HALO_ROCM_LIB=/usr/local/lib/python3.12/dist-packages/_rocm_sdk_devel/lib
@@ -24,7 +25,8 @@ RUN RUSTFLAGS="-C target-cpu=znver5" cargo build --release && \
     strip /build/target/release/braid-halo
 
 # Assemble minimal FROM scratch rootfs:
-#   - gfx1151 ROCm 10.2 runtime (no rocblas/rocsolver/hipblas, stubbed librocroller.so.1)
+#   - gfx1151 ROCm 10.2 runtime (no rocblas/rocsolver/hipblas, stubbed librocroller.so.1,
+#     and LLVM-free mini-comgr with pre-baked gfx1151 ROCclr blit ELF: 121 KB vs 162 MB)
 #   - 7 glibc/libstdc++ shared libs + dynamic loader + NSS DNS + CA certs (~6 MB vs 91 MB Ubuntu)
 #   - /tmp and /data directories
 RUN set -e; \
@@ -37,10 +39,11 @@ RUN set -e; \
              "$R/tmp" "$R/data"; \
     chmod 1777 "$R/tmp"; \
     D=/usr/local/lib/python3.12/dist-packages/_rocm_sdk_devel/lib; \
+    I=/usr/local/lib/python3.12/dist-packages/_rocm_sdk_devel/include; \
     C=/usr/local/lib/python3.12/dist-packages/_rocm_sdk_core/lib; \
     for f in libhipblaslt.so.1 libamdhip64.so.7 libtensilelite-host.so.1 \
              libroctx64.so.4 liborigami.so.1 librocm_kpack.so.0 \
-             librocprofiler-register.so.0 libhsa-runtime64.so.1 libamd_comgr.so.3; do \
+             librocprofiler-register.so.0 libhsa-runtime64.so.1; do \
         cp -L "$D/$f" "$R/opt/rocm-min/lib/"; \
     done; \
     cp -L "$C/llvm/lib/libomp.so" "$R/opt/rocm-min/lib/"; \
@@ -53,6 +56,7 @@ RUN set -e; \
     python3 -c 'import subprocess; out=subprocess.check_output(["nm","-D","-u","/rootfs/opt/rocm-min/lib/libhipblaslt.so.1"],text=True); syms=sorted({l.split()[1].split("@")[0] for l in out.splitlines() if len(l.split())>=2 and l.split()[0]=="U" and "rocRoller" in l.split()[1]}); open("/tmp/rocroller_stub.c","w").write("#include <stdio.h>\n#include <stdlib.h>\n" + "".join(f"void {s}(void){{fprintf(stderr,\"FATAL: rocRoller stub called: {s}\\n\");abort();}}\n" for s in syms))'; \
     gcc -shared -fPIC -O2 -s -Wl,-soname,librocroller.so.1 /tmp/rocroller_stub.c -o "$R/opt/rocm-min/lib/librocroller.so.1"; \
     rm -f /tmp/rocroller_stub.c; \
+    python3 /build/docker/build_mini_comgr.py "$D" "$I" /build/docker/mini_comgr.cpp "$R/opt/rocm-min/lib/libamd_comgr.so.3"; \
     for f in libc.so.6 libm.so.6 libdl.so.2 librt.so.1 libpthread.so.0 \
              libgcc_s.so.1 libstdc++.so.6 libresolv.so.2 libnss_dns.so.2 libnss_files.so.2; do \
         [ -e "/lib/x86_64-linux-gnu/$f" ] && cp -L "/lib/x86_64-linux-gnu/$f" "$R/lib/x86_64-linux-gnu/" || true; \
