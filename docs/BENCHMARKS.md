@@ -1,6 +1,6 @@
 # braid-halo Benchmarks (`gfx1151` — AMD Strix Halo)
 
-Hardware: **AMD Ryzen AI MAX+ 395 / Radeon 8060S** (`gfx1151`, ROCm `10.2.0`), with 60.5 GiB of OS-visible unified RAM, a 48 GiB GTT window and no swap. Braid uses the `rocm102-min:gfx1151` runtime without PyTorch or MIOpen.
+Hardware: **AMD Ryzen AI MAX+ 395 / Radeon 8060S** (`gfx1151`, ROCm `10.2.0`), with 60.5 GiB of OS-visible unified RAM, a 48 GiB GTT window and no swap. Braid runs in a **`63.2 MB` `FROM scratch`** container with an LLVM-free `mini-comgr` (`121 KB`), stubbed `librocroller`, and zero Python, PyTorch, or MIOpen.
 
 ---
 

@@ -1,17 +1,21 @@
 # braid-halo
 
-A single, standalone **HIP + Rust** inference server for **AMD Strix Halo (`gfx1151`, Radeon 8060S)** that bundles custom, zero-PyTorch/zero-MIOpen kernels for four multimodal models behind one port (`:8000`) and a built-in Web UI.
+**Braid** is a fast, lightweight AI media server built specifically for **AMD Strix Halo** mini-PCs and workstations (Ryzen AI MAX+ / Radeon 8060S). It runs four local models — **image segmentation**, **text-to-speech & voice design**, and **two music generators** — behind a single web dashboard and API (`:8000`).
 
-No model weights are baked into the repo or Docker image—select the models you want in the Web UI or `braid.toml`, and `braid-halo` streams them straight from Hugging Face.
+### Why Braid?
+- **Tiny 63.2 MB Docker image (`94%` smaller):** Typical ROCm PyTorch containers weigh `25+ GB` (and even a minimal ROCm runtime starts over `1 GB`). Braid ships as a `FROM scratch` container with a custom `121 KB` ROCm loader (`mini-comgr`) and zero Python, PyTorch, MIOpen, or LLVM at runtime.
+- **2× to 7× faster than stock runtimes:** Custom GPU kernels tuned for Strix Halo's RDNA 3.5 architecture generate a 3-minute song in under a minute (`YuE2`) or ~78 seconds (`ACE`), speak at `2×` real time (`Breeze-TTS-2`), and segment high-resolution images in milliseconds (`SAM 3.1`).
+- **Runs all four models on one machine without running out of memory:** Keep interactive tools (vision and speech) loaded for instant responses while large music models load on demand in `1–2 s` and unload automatically when idle — dropping GPU memory down to `~450 MiB`.
+- **Zero weights baked in:** Pick the models you want in the Web UI (or `braid.toml`), and Braid streams the quantized weights straight from Hugging Face.
 
 ## Supported Models
 
-| Model ID | Family | Max-Speed (`ms`, default) | High-Precision (`hp`) | Live GPU GTT (`ms`) | Throughput (`gfx1151`) |
+| Model ID | Model | Max-Speed (`ms`, default) | High-Precision (`hp`) | Live GPU GTT (`ms`) | Speed (`gfx1151`) |
 |---|---|---|---|---:|---|
-| **`sam31`** | Meta **SAM 3.1** (PVS + Open-Vocab PCS) | `W4A4 ConvRot` ViT + `FP16` Dual FPN | Hybrid `FP16` global ViT | `2.06 GiB` | `224 ms` encode · `3.9 ms` click |
-| **`breeze2`** | **Breeze-TTS-2** (3.5B Speech & Voice Design) | Hybrid `U4A16` + `W8A16` TE + `FP16` Vocoder | Full `W8A16` + `FP16` | `3.58 GiB` | **`2.08×` realtime** · `324 ms` PCM TTFA |
-| **`ace`** | **ACE Music V1 Flash** (Text-to-Music) | `U4A16` LM + `BF16` DiT | `W8A16` LM + `BF16` DiT | `7.93 GiB` | [78.30 s for a 3 min vocal](docs/BENCHMARKS.md#warm-generation-time) (warm, `0.44` RTF) |
-| **`yue2`** | **YuE2-3B** (Vocal & Instrumental Music) | `U4A16` AR + `BF16` NAR (`AB3`, 9 NFE + WMMA FA-2) | `W8A16` AR + `16` steps | `5.86 GiB` | `0.22–0.30×` RTF (`54.6 s` / 3 min song) |
+| **`sam31`** | **Braid SAM 3.1** (Image Segmentation) | `W4A4 ConvRot` ViT + `FP16` Dual FPN | Hybrid `FP16` global ViT | `2.06 GiB` | `224 ms` encode · `3.9 ms` click |
+| **`breeze2`** | **Braid Breeze-TTS-2** (Speech & Voice Design) | Hybrid `U4A16` + `W8A16` TE + `FP16` Vocoder | Full `W8A16` + `FP16` | `3.58 GiB` | **`2.08×` realtime** · `324 ms` PCM TTFA |
+| **`ace`** | **Braid ACE Music V1 Flash** (Text-to-Music) | `U4A16` LM + `BF16` DiT | `W8A16` LM + `BF16` DiT | `7.93 GiB` | [78.30 s for a 3 min vocal](docs/BENCHMARKS.md#warm-generation-time) (warm, `0.44` RTF) |
+| **`yue2`** | **Braid YuE2-3B** (Vocal & Instrumental Music) | `U4A16` AR + `BF16` NAR (`AB3`, 9 NFE + WMMA FA-2) | `W8A16` AR + `16` steps | `5.86 GiB` | `0.22–0.30×` RTF (`54.6 s` / 3 min song) |
 
 See **[`docs/BENCHMARKS.md`](docs/BENCHMARKS.md)** for full `gfx1151` baseline comparisons, quality parity metrics, and all-Hot vs. Cold eviction memory telemetry.
 
