@@ -14,11 +14,13 @@ fn main() {
     let music_dir = kernels_dir.join("music");
     let breeze_dir = kernels_dir.join("breeze2");
     let sfx_dir = kernels_dir.join("sfx");
+    let ditto_dir = kernels_dir.join("ditto");
 
     println!("cargo:rerun-if-changed={}", sam_dir.join("libhalo_sam.a").display());
     println!("cargo:rerun-if-changed={}", music_dir.join("libhalo_music.a").display());
     println!("cargo:rerun-if-changed={}", breeze_dir.join("libhalo_breeze.a").display());
     println!("cargo:rerun-if-changed={}", sfx_dir.join("libhalo_sfx.a").display());
+    println!("cargo:rerun-if-changed={}", ditto_dir.join("libhalo_ditto.a").display());
     println!("cargo:rerun-if-env-changed=HALO_KERNELS_DIR");
     println!("cargo:rerun-if-env-changed=HALO_ROCM_LIB");
 
@@ -26,12 +28,14 @@ fn main() {
     println!("cargo:rustc-link-search=native={}", music_dir.display());
     println!("cargo:rustc-link-search=native={}", breeze_dir.display());
     println!("cargo:rustc-link-search=native={}", sfx_dir.display());
+    println!("cargo:rustc-link-search=native={}", ditto_dir.display());
     println!("cargo:rustc-link-search=native={rocm_lib}");
 
     println!("cargo:rustc-link-lib=static=halo_sam");
     println!("cargo:rustc-link-lib=static=halo_music");
     println!("cargo:rustc-link-lib=static=halo_breeze");
     println!("cargo:rustc-link-lib=static=halo_sfx");
+    println!("cargo:rustc-link-lib=static=halo_ditto");
 
     println!("cargo:rustc-link-lib=dylib=hipblaslt");
     println!("cargo:rustc-link-lib=dylib=amdhip64");

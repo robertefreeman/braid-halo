@@ -1,0 +1,799 @@
+use crate::config::ModelId;
+use crate::engines::ditto::audio;
+use crate::engines::ditto::pipeline::{
+    DittoEngine, FrameRendererState, MotionStreamer, PortraitSession, RenderOptions,
+};
+use crate::manager::LoadedEngine;
+use crate::scheduler::Priority;
+use crate::state::AppState;
+use axum::body::Body;
+use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::{FromRequest, Multipart, Path, Query, State};
+use axum::http::{header, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::Json;
+use bytes::Bytes;
+use futures_util::StreamExt;
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+use tokio::sync::{mpsc, Notify};
+use tokio_stream::wrappers::ReceiverStream;
+use uuid::Uuid;
+
+pub struct DittoJobRecord {
+    pub id: String,
+    pub status: String, // queued | running | done | error
+    pub frames_rendered: usize,
+    pub total_frames: usize,
+    pub elapsed_ms: f64,
+    pub fps: f64,
+    pub rtf: f64,
+    pub audio_seconds: f64,
+    pub error: Option<String>,
+    pub frames: Vec<Bytes>,
+    pub finished: bool,
+    pub notify: Arc<Notify>,
+}
+
+#[derive(Default)]
+pub struct DittoStore {
+    pub sessions: Mutex<HashMap<String, Arc<PortraitSession>>>,
+    pub jobs: Mutex<HashMap<String, Arc<Mutex<DittoJobRecord>>>>,
+}
+
+#[derive(Clone, Serialize)]
+pub struct SessionSummary {
+    session_id: String,
+    width: usize,
+    height: usize,
+}
+
+#[derive(Deserialize)]
+pub struct RenderQuery {
+    quality: Option<u8>,
+    steps: Option<usize>,
+    seed: Option<u64>,
+    guidance: Option<f32>,
+}
+
+impl RenderQuery {
+    fn apply(&self, opts: &mut RenderOptions) {
+        if let Some(q) = self.quality {
+            opts.quality = q.clamp(1, 100);
+        }
+        if let Some(s) = self.steps {
+            opts.steps = s.clamp(1, 1000);
+        }
+        if let Some(seed) = self.seed {
+            opts.seed = seed;
+        }
+        if let Some(g) = self.guidance {
+            opts.guidance = g;
+        }
+    }
+}
+
+fn format_mjpeg_part(frame_idx: usize, jpeg: &[u8]) -> Bytes {
+    let hdr = format!(
+        "--frame\r\nContent-Type: image/jpeg\r\nX-Frame-Index: {frame_idx}\r\nContent-Length: {}\r\n\r\n",
+        jpeg.len()
+    );
+    let mut out = Vec::with_capacity(hdr.len() + jpeg.len() + 2);
+    out.extend_from_slice(hdr.as_bytes());
+    out.extend_from_slice(jpeg);
+    out.extend_from_slice(b"\r\n");
+    Bytes::from(out)
+}
+
+async fn extract_multipart_field(
+    mut mp: Multipart,
+    wanted: &[&str],
+) -> Result<HashMap<String, Vec<u8>>, Response> {
+    let mut out = HashMap::new();
+    while let Ok(Some(field)) = mp.next_field().await {
+        let name = field.name().unwrap_or("").to_string();
+        if wanted.contains(&name.as_str()) {
+            let data = field.bytes().await.map_err(|e| {
+                (StatusCode::BAD_REQUEST, format!("multipart read failed: {e}")).into_response()
+            })?;
+            out.insert(name, data.to_vec());
+        }
+    }
+    Ok(out)
+}
+
+async fn acquire_ditto(
+    st: &AppState,
+    prio: Priority,
+) -> Result<
+    (
+        crate::manager::ModelGuard,
+        crate::scheduler::SlotPermit,
+        Arc<DittoEngine>,
+    ),
+    Response,
+> {
+    let permit = st
+        .scheduler
+        .acquire(prio)
+        .await
+        .map_err(|e| (StatusCode::TOO_MANY_REQUESTS, e).into_response())?;
+    let guard = st
+        .manager
+        .acquire(ModelId::Ditto)
+        .await
+        .map_err(|e| (StatusCode::SERVICE_UNAVAILABLE, e).into_response())?;
+    let engine = match &guard.engine {
+        LoadedEngine::Ditto(e) => e.clone(),
+        _ => {
+            return Err(
+                (StatusCode::INTERNAL_SERVER_ERROR, "wrong engine type").into_response()
+            );
+        }
+    };
+    Ok((guard, permit, engine))
+}
+
+pub async fn create_session(
+    State(st): State<AppState>,
+    headers: axum::http::HeaderMap,
+    request: axum::extract::Request,
+) -> Response {
+    let ct = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    let image_bytes = if ct.starts_with("multipart/form-data") {
+        let mp = match Multipart::from_request(request, &st).await {
+            Ok(m) => m,
+            Err(r) => return r.into_response(),
+        };
+        let mut fields = match extract_multipart_field(mp, &["image", "file"]).await {
+            Ok(f) => f,
+            Err(r) => return r,
+        };
+        match fields.remove("image").or_else(|| fields.remove("file")) {
+            Some(b) => b,
+            None => return (StatusCode::BAD_REQUEST, "missing image field").into_response(),
+        }
+    } else {
+        match axum::body::to_bytes(request.into_body(), 64 * 1024 * 1024).await {
+            Ok(b) => b.to_vec(),
+            Err(e) => {
+                return (StatusCode::BAD_REQUEST, format!("body read failed: {e}")).into_response()
+            }
+        }
+    };
+
+    let (_guard, _permit, engine) = match acquire_ditto(&st, Priority::High).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+
+    let sid = Uuid::new_v4().simple().to_string();
+    let sid_clone = sid.clone();
+    let res =
+        tokio::task::spawn_blocking(move || engine.prepare_session(sid_clone, &image_bytes)).await;
+    match res {
+        Ok(Ok((session, prep_ms))) => {
+            let (w, h) = (session.width, session.height);
+            let max_sessions = st
+                .manager
+                .config
+                .read()
+                .await
+                .model(ModelId::Ditto)
+                .limits
+                .max_sessions
+                .unwrap_or(4);
+            let mut map = st.ditto.sessions.lock().unwrap();
+            if map.len() >= max_sessions {
+                if let Some(evict_key) = map.keys().next().cloned() {
+                    map.remove(&evict_key);
+                }
+            }
+            map.insert(sid.clone(), Arc::new(session));
+            Json(serde_json::json!({
+                "session_id": sid,
+                "width": w,
+                "height": h,
+                "prep_ms": prep_ms,
+            }))
+            .into_response()
+        }
+        Ok(Err(e)) => (StatusCode::BAD_REQUEST, e).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
+pub async fn list_sessions(State(st): State<AppState>) -> Json<Vec<SessionSummary>> {
+    let map = st.ditto.sessions.lock().unwrap();
+    let list = map
+        .values()
+        .map(|s| SessionSummary {
+            session_id: s.id.clone(),
+            width: s.width,
+            height: s.height,
+        })
+        .collect();
+    Json(list)
+}
+
+pub async fn delete_session(State(st): State<AppState>, Path(id): Path<String>) -> Response {
+    let removed = st.ditto.sessions.lock().unwrap().remove(&id).is_some();
+    if removed {
+        Json(serde_json::json!({"deleted": true})).into_response()
+    } else {
+        (StatusCode::NOT_FOUND, "session not found").into_response()
+    }
+}
+
+pub async fn render_session(
+    State(st): State<AppState>,
+    Path(id): Path<String>,
+    Query(query): Query<RenderQuery>,
+    headers: axum::http::HeaderMap,
+    request: axum::extract::Request,
+) -> Response {
+    let session = match st.ditto.sessions.lock().unwrap().get(&id).cloned() {
+        Some(s) => s,
+        None => return (StatusCode::NOT_FOUND, "session not found").into_response(),
+    };
+
+    let ct = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    let audio_bytes = if ct.starts_with("multipart/form-data") {
+        let mp = match Multipart::from_request(request, &st).await {
+            Ok(m) => m,
+            Err(r) => return r.into_response(),
+        };
+        let mut fields = match extract_multipart_field(mp, &["audio", "file"]).await {
+            Ok(f) => f,
+            Err(r) => return r,
+        };
+        match fields.remove("audio").or_else(|| fields.remove("file")) {
+            Some(b) => b,
+            None => return (StatusCode::BAD_REQUEST, "missing audio field").into_response(),
+        }
+    } else {
+        match axum::body::to_bytes(request.into_body(), 128 * 1024 * 1024).await {
+            Ok(b) => b.to_vec(),
+            Err(e) => {
+                return (StatusCode::BAD_REQUEST, format!("body read failed: {e}")).into_response()
+            }
+        }
+    };
+
+    let (sr, samples) = match audio::decode_wav(&audio_bytes) {
+        Ok(v) => v,
+        Err(e) => return (StatusCode::BAD_REQUEST, e).into_response(),
+    };
+    let pcm16k = audio::resample_to_16k(&samples, sr);
+    let default_steps = st
+        .manager
+        .config
+        .read()
+        .await
+        .model(ModelId::Ditto)
+        .limits
+        .default_steps;
+
+    let (guard, permit, engine) = match acquire_ditto(&st, Priority::Normal).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+
+    let mut opts = RenderOptions::from_config(&engine.cfg);
+    if let Some(s) = default_steps {
+        opts.steps = s.clamp(1, 1000);
+    }
+    query.apply(&mut opts);
+
+    let (tx, rx) = mpsc::channel::<Result<Bytes, std::io::Error>>(16);
+    tokio::task::spawn_blocking(move || {
+        let _guard = guard;
+        let _permit = permit;
+        let res = engine.run_overlapped_pipeline_with_tap(
+            &session,
+            &pcm16k,
+            &opts,
+            true,
+            None::<Arc<dyn Fn(usize, &[u8]) -> Result<(), String> + Send + Sync>>,
+            |fidx, jpeg| {
+                let part = format_mjpeg_part(fidx, &jpeg);
+                tx.blocking_send(Ok(part))
+                    .map_err(|_| "client disconnected".to_string())
+            },
+        );
+        if let Err(e) = res {
+            let _ = tx.blocking_send(Err(std::io::Error::other(e)));
+        }
+    });
+
+    let stream = ReceiverStream::new(rx);
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(
+            header::CONTENT_TYPE,
+            "multipart/x-mixed-replace; boundary=frame",
+        )
+        .header(header::CACHE_CONTROL, "no-store")
+        .body(Body::from_stream(stream))
+        .unwrap()
+}
+
+pub async fn create_job(
+    State(st): State<AppState>,
+    Query(query): Query<RenderQuery>,
+    mp: Multipart,
+) -> Response {
+    let mut fields = match extract_multipart_field(
+        mp,
+        &["image", "session_id", "audio", "quality", "steps", "seed"],
+    )
+    .await
+    {
+        Ok(f) => f,
+        Err(r) => return r,
+    };
+
+    let audio_bytes = match fields.remove("audio") {
+        Some(b) => b,
+        None => return (StatusCode::BAD_REQUEST, "missing audio field").into_response(),
+    };
+    let session_id = fields
+        .remove("session_id")
+        .and_then(|b| String::from_utf8(b).ok());
+    let image_bytes = fields.remove("image");
+    if session_id.is_none() && image_bytes.is_none() {
+        return (StatusCode::BAD_REQUEST, "provide either session_id or image").into_response();
+    }
+    let existing_session = if let Some(ref sid) = session_id {
+        match st.ditto.sessions.lock().unwrap().get(sid).cloned() {
+            Some(s) => Some(s),
+            None => return (StatusCode::NOT_FOUND, "session_id not found").into_response(),
+        }
+    } else {
+        None
+    };
+
+    let (sr, samples) = match audio::decode_wav(&audio_bytes) {
+        Ok(v) => v,
+        Err(e) => return (StatusCode::BAD_REQUEST, e).into_response(),
+    };
+    let pcm16k = audio::resample_to_16k(&samples, sr);
+    let audio_seconds = pcm16k.len() as f64 / 16000.0;
+    let total_frames = (pcm16k.len() + 639) / 640;
+
+    let ticket = match st.scheduler.enqueue(Priority::Normal) {
+        Ok(t) => t,
+        Err(e) => return (StatusCode::TOO_MANY_REQUESTS, e).into_response(),
+    };
+
+    let jid = Uuid::new_v4().simple().to_string();
+    let rec = Arc::new(Mutex::new(DittoJobRecord {
+        id: jid.clone(),
+        status: "queued".into(),
+        frames_rendered: 0,
+        total_frames,
+        elapsed_ms: 0.0,
+        fps: 0.0,
+        rtf: 0.0,
+        audio_seconds,
+        error: None,
+        frames: Vec::with_capacity(total_frames),
+        finished: false,
+        notify: Arc::new(Notify::new()),
+    }));
+    st.ditto.jobs.lock().unwrap().insert(jid.clone(), rec.clone());
+
+    let st_bg = st.clone();
+    tokio::spawn(async move {
+        let permit = match ticket.wait().await {
+            Ok(p) => p,
+            Err(e) => {
+                let mut j = rec.lock().unwrap();
+                j.status = "error".into();
+                j.error = Some(e);
+                j.finished = true;
+                j.notify.notify_waiters();
+                return;
+            }
+        };
+        let guard = match st_bg.manager.acquire(ModelId::Ditto).await {
+            Ok(g) => g,
+            Err(e) => {
+                drop(permit);
+                let mut j = rec.lock().unwrap();
+                j.status = "error".into();
+                j.error = Some(e);
+                j.finished = true;
+                j.notify.notify_waiters();
+                return;
+            }
+        };
+        let engine = match &guard.engine {
+            LoadedEngine::Ditto(e) => e.clone(),
+            _ => {
+                drop(guard);
+                drop(permit);
+                let mut j = rec.lock().unwrap();
+                j.status = "error".into();
+                j.error = Some("wrong engine type".into());
+                j.finished = true;
+                j.notify.notify_waiters();
+                return;
+            }
+        };
+        let default_steps = st_bg
+            .manager
+            .config
+            .read()
+            .await
+            .model(ModelId::Ditto)
+            .limits
+            .default_steps;
+        let mut opts = RenderOptions::from_config(&engine.cfg);
+        if let Some(s) = default_steps {
+            opts.steps = s.clamp(1, 1000);
+        }
+        query.apply(&mut opts);
+
+        let _ = tokio::task::spawn_blocking(move || {
+            let _guard = guard;
+            let _permit = permit;
+            let started = Instant::now();
+            {
+                let mut j = rec.lock().unwrap();
+                j.status = "running".into();
+            }
+            let session = match existing_session {
+                Some(s) => s,
+                None => match engine.prepare_session("job".into(), image_bytes.as_ref().unwrap()) {
+                    Ok((s, _)) => Arc::new(s),
+                    Err(e) => {
+                        let mut j = rec.lock().unwrap();
+                        j.status = "error".into();
+                        j.error = Some(e);
+                        j.finished = true;
+                        j.notify.notify_waiters();
+                        return;
+                    }
+                },
+            };
+
+            let notify = rec.lock().unwrap().notify.clone();
+            let rres = engine.run_overlapped_pipeline_with_tap(
+                &session,
+                &pcm16k,
+                &opts,
+                true,
+                None::<Arc<dyn Fn(usize, &[u8]) -> Result<(), String> + Send + Sync>>,
+                |fidx, jpeg| {
+                    let part = format_mjpeg_part(fidx, &jpeg);
+                    let mut j = rec.lock().unwrap();
+                    j.frames.push(part);
+                    j.frames_rendered = j.frames.len();
+                    notify.notify_waiters();
+                    Ok(())
+                },
+            );
+
+            let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
+            let mut j = rec.lock().unwrap();
+            j.elapsed_ms = elapsed_ms;
+            j.fps = if elapsed_ms > 0.0 {
+                (j.frames_rendered as f64) / (elapsed_ms / 1000.0)
+            } else {
+                0.0
+            };
+            j.rtf = if audio_seconds > 0.0 {
+                (elapsed_ms / 1000.0) / audio_seconds
+            } else {
+                0.0
+            };
+            match rres {
+                Ok(_) => j.status = "done".into(),
+                Err(e) => {
+                    j.status = "error".into();
+                    j.error = Some(e);
+                }
+            }
+            j.finished = true;
+            j.notify.notify_waiters();
+        })
+        .await;
+    });
+
+    (
+        StatusCode::ACCEPTED,
+        Json(serde_json::json!({
+            "job_id": jid,
+            "status": "queued",
+            "total_frames": total_frames,
+        })),
+    )
+        .into_response()
+}
+
+pub async fn get_job(State(st): State<AppState>, Path(id): Path<String>) -> Response {
+    let rec = match st.ditto.jobs.lock().unwrap().get(&id).cloned() {
+        Some(r) => r,
+        None => return (StatusCode::NOT_FOUND, "job not found").into_response(),
+    };
+    let j = rec.lock().unwrap();
+    Json(serde_json::json!({
+        "job_id": j.id,
+        "status": j.status,
+        "frames_rendered": j.frames_rendered,
+        "total_frames": j.total_frames,
+        "audio_seconds": j.audio_seconds,
+        "elapsed_ms": j.elapsed_ms,
+        "fps": j.fps,
+        "rtf": j.rtf,
+        "error": j.error,
+    }))
+    .into_response()
+}
+
+pub async fn stream_job(State(st): State<AppState>, Path(id): Path<String>) -> Response {
+    let rec = match st.ditto.jobs.lock().unwrap().get(&id).cloned() {
+        Some(r) => r,
+        None => return (StatusCode::NOT_FOUND, "job not found").into_response(),
+    };
+
+    let (tx, rx) = mpsc::channel::<Result<Bytes, std::io::Error>>(16);
+    tokio::spawn(async move {
+        let mut cursor = 0usize;
+        loop {
+            let (batch, finished, notify, err) = {
+                let j = rec.lock().unwrap();
+                let slice = if cursor < j.frames.len() {
+                    j.frames[cursor..].to_vec()
+                } else {
+                    Vec::new()
+                };
+                (slice, j.finished, j.notify.clone(), j.error.clone())
+            };
+            for part in batch {
+                cursor += 1;
+                if tx.send(Ok(part)).await.is_err() {
+                    return;
+                }
+            }
+            if finished {
+                if let Some(e) = err {
+                    let _ = tx.send(Err(std::io::Error::other(e))).await;
+                }
+                break;
+            }
+            notify.notified().await;
+        }
+    });
+
+    let stream = ReceiverStream::new(rx);
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(
+            header::CONTENT_TYPE,
+            "multipart/x-mixed-replace; boundary=frame",
+        )
+        .header(header::CACHE_CONTROL, "no-store")
+        .body(Body::from_stream(stream))
+        .unwrap()
+}
+
+#[derive(Deserialize)]
+struct WsControlMsg {
+    #[serde(rename = "type")]
+    kind: String,
+    sample_rate: Option<u32>,
+    steps: Option<usize>,
+    guidance: Option<f32>,
+    seed: Option<u64>,
+    quality: Option<u8>,
+}
+
+enum WsWorkerCmd {
+    Config(WsControlMsg),
+    Audio(Vec<u8>),
+    Flush,
+}
+
+pub async fn ws_stream(
+    State(st): State<AppState>,
+    Path(id): Path<String>,
+    ws: WebSocketUpgrade,
+) -> Response {
+    let session = match st.ditto.sessions.lock().unwrap().get(&id).cloned() {
+        Some(s) => s,
+        None => return (StatusCode::NOT_FOUND, "session not found").into_response(),
+    };
+    let (guard, permit, engine) = match acquire_ditto(&st, Priority::High).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    ws.on_upgrade(move |socket| handle_ws_socket(socket, guard, permit, engine, session))
+}
+
+async fn handle_ws_socket(
+    mut socket: WebSocket,
+    guard: crate::manager::ModelGuard,
+    permit: crate::scheduler::SlotPermit,
+    engine: Arc<DittoEngine>,
+    session: Arc<PortraitSession>,
+) {
+    let (cmd_tx, mut cmd_rx) = mpsc::channel::<WsWorkerCmd>(32);
+    let (out_tx, mut out_rx) = mpsc::channel::<Message>(32);
+    let done_flag = Arc::new(AtomicBool::new(false));
+    let frames_sent = Arc::new(AtomicUsize::new(0));
+    let frames_sent_w = frames_sent.clone();
+    let done_w = done_flag.clone();
+
+    let worker = tokio::task::spawn_blocking(move || {
+        let _guard = guard;
+        let _permit = permit;
+        let started = Instant::now();
+        let mut opts = RenderOptions::from_config(&engine.cfg);
+        let mut sr = 16_000u32;
+        let mut streamer: Option<MotionStreamer> = None;
+        let mut ren = FrameRendererState::new();
+
+        while let Some(cmd) = cmd_rx.blocking_recv() {
+            match cmd {
+                WsWorkerCmd::Config(c) => {
+                    if let Some(rate) = c.sample_rate {
+                        sr = rate;
+                    }
+                    if let Some(steps) = c.steps {
+                        opts.steps = steps.clamp(1, 1000);
+                    }
+                    if let Some(g) = c.guidance {
+                        opts.guidance = g;
+                    }
+                    if let Some(seed) = c.seed {
+                        opts.seed = seed;
+                    }
+                    if let Some(q) = c.quality {
+                        opts.quality = q.clamp(1, 100);
+                    }
+                }
+                WsWorkerCmd::Audio(bytes) => {
+                    let s = streamer.get_or_insert_with(|| {
+                        MotionStreamer::new(engine.cfg.clone(), engine.cond.clone(), opts)
+                    });
+                    let raw = audio::pcm16le_to_f32(&bytes);
+                    let pcm = audio::resample_to_16k(&raw, sr);
+                    let poses = {
+                        let mut m = engine.motion.lock().unwrap();
+                        match s.push_audio(&mut m, &pcm, false) {
+                            Ok(p) => p,
+                            Err(e) => {
+                                let _ = out_tx.blocking_send(Message::Text(
+                                    serde_json::json!({"type":"error","message":e}).to_string(),
+                                ));
+                                break;
+                            }
+                        }
+                    };
+                    if !poses.is_empty() {
+                        let res = ren.render_poses(
+                            &engine,
+                            &session,
+                            &poses,
+                            &opts,
+                            0,
+                            true,
+                            |fidx, jpeg| {
+                                let mut pkt = Vec::with_capacity(8 + jpeg.len());
+                                pkt.extend_from_slice(&(fidx as u32).to_le_bytes());
+                                pkt.extend_from_slice(&((fidx as u32) * 40).to_le_bytes());
+                                pkt.extend_from_slice(&jpeg);
+                                frames_sent_w.fetch_add(1, Ordering::Relaxed);
+                                out_tx
+                                    .blocking_send(Message::Binary(pkt))
+                                    .map_err(|_| "ws closed".to_string())
+                            },
+                        );
+                        if let Err(e) = res {
+                            let _ = out_tx.blocking_send(Message::Text(
+                                serde_json::json!({"type":"error","message":e}).to_string(),
+                            ));
+                            break;
+                        }
+                    }
+                }
+                WsWorkerCmd::Flush => {
+                    if let Some(ref mut s) = streamer {
+                        let poses = {
+                            let mut m = engine.motion.lock().unwrap();
+                            s.push_audio(&mut m, &[], true).unwrap_or_default()
+                        };
+                        let total = s.total_frames_for_received();
+                        if !poses.is_empty() {
+                            let _ = ren.render_poses(
+                                &engine,
+                                &session,
+                                &poses,
+                                &opts,
+                                total,
+                                true,
+                                |fidx, jpeg| {
+                                    let mut pkt = Vec::with_capacity(8 + jpeg.len());
+                                    pkt.extend_from_slice(&(fidx as u32).to_le_bytes());
+                                    pkt.extend_from_slice(&((fidx as u32) * 40).to_le_bytes());
+                                    pkt.extend_from_slice(&jpeg);
+                                    frames_sent_w.fetch_add(1, Ordering::Relaxed);
+                                    out_tx
+                                        .blocking_send(Message::Binary(pkt))
+                                        .map_err(|_| "ws closed".to_string())
+                                },
+                            );
+                        }
+                    }
+                    let count = frames_sent_w.load(Ordering::Relaxed);
+                    let elapsed = started.elapsed().as_secs_f64() * 1000.0;
+                    let _ = out_tx.blocking_send(Message::Text(
+                        serde_json::json!({
+                            "type": "done",
+                            "frames": count,
+                            "elapsed_ms": elapsed,
+                        })
+                        .to_string(),
+                    ));
+                    done_w.store(true, Ordering::Relaxed);
+                    break;
+                }
+            }
+        }
+    });
+
+    loop {
+        tokio::select! {
+            msg_out = out_rx.recv() => {
+                match msg_out {
+                    Some(m) => {
+                        if socket.send(m).await.is_err() {
+                            break;
+                        }
+                        if done_flag.load(Ordering::Relaxed) && out_rx.is_empty() {
+                            let _ = socket.close().await;
+                            break;
+                        }
+                    }
+                    None => break,
+                }
+            }
+            msg_in = socket.next() => {
+                match msg_in {
+                    Some(Ok(Message::Binary(data))) => {
+                        if cmd_tx.send(WsWorkerCmd::Audio(data)).await.is_err() {
+                            break;
+                        }
+                    }
+                    Some(Ok(Message::Text(txt))) => {
+                        if let Ok(ctrl) = serde_json::from_str::<WsControlMsg>(&txt) {
+                            if ctrl.kind == "flush" {
+                                let _ = cmd_tx.send(WsWorkerCmd::Flush).await;
+                            } else if ctrl.kind == "config" {
+                                let _ = cmd_tx.send(WsWorkerCmd::Config(ctrl)).await;
+                            }
+                        }
+                    }
+                    Some(Ok(Message::Close(_))) | None => {
+                        let _ = cmd_tx.send(WsWorkerCmd::Flush).await;
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    drop(cmd_tx);
+    let _ = worker.await;
+}

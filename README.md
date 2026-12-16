@@ -1,6 +1,6 @@
 # braid-halo
 
-**Braid** is a fast, lightweight AI media server built specifically for **AMD Strix Halo** mini-PCs and workstations (Ryzen AI MAX+ / Radeon 8060S). It runs four local models — **image segmentation**, **text-to-speech & voice design**, and **two music generators** — behind a single web dashboard and API (`:8000`).
+**Braid** is a fast, lightweight AI media server built specifically for **AMD Strix Halo** mini-PCs and workstations (Ryzen AI MAX+ / Radeon 8060S). It runs six local models — **image segmentation**, **text-to-speech & voice design**, **two music generators**, **sound effects**, and **talking-head avatar video** — behind a single web dashboard and API (`:8000`).
 
 ### Why Braid?
 - **Tiny 63.2 MB Docker image:** Typical ROCm PyTorch containers weigh `25+ GB` (and even a minimal ROCm runtime starts over `1 GB`). Braid ships as a `FROM scratch` container with a custom `121 KB` ROCm loader (`mini-comgr`) and zero Python, PyTorch, MIOpen, or LLVM at runtime.
@@ -16,6 +16,8 @@
 | **`breeze2`** | **Braid Breeze-TTS-2** (Speech & Voice Design) | Hybrid `U4A16` + `W8A16` TE + `FP16` Vocoder | Full `W8A16` + `FP16` | `3.58 GiB` |
 | **`ace`** | **Braid ACE Music V1 Flash** (Text-to-Music) | `U4A16` LM + `BF16` DiT | `W8A16` LM + `BF16` DiT | `7.93 GiB` |
 | **`yue2`** | **Braid YuE2-3B** (Vocal & Instrumental Music) | `U4A16` AR + `BF16` NAR (`AB3`, 9 NFE + WMMA FA-2) | `W8A16` AR + `16` steps | `5.86 GiB` |
+| **`sfx`** | **Braid Stable Audio 3 Small-SFX** (Sound Effects) | `FP16` T5Gemma + `0.5B` DiT (8-step) + `FP16` SAME-S | `FP16` (same) | `1.35 GiB` |
+| **`ditto`** | **Braid DITTO Talking-Head** (Avatar Video) | Lossless `FP16` HuBERT + 50-step LMDM + LivePortrait 3D Warp/SPADE (GTT-first) | `FP16` (same) | `1.65 GiB` |
 
 ## Benchmarks on Strix Halo
 
@@ -26,6 +28,7 @@
 | ACE · 180 s vocal (warm) | 526.81 s | **78.30 s** |
 | YuE2 · 60 s vocal (default HTTP, ABC on) | Unmeasured | **29.82 s** |
 | YuE2 · 180 s vocal (warm, ABC off) | Unmeasured | **54.57 s** |
+| DITTO · 15.75 s avatar (394 frames, `768×1162` @ `25 FPS`) | 355.76 s (`1.13 FPS`) | **16.96 s (`24.01 FPS` / `26.19 FPS` render)** |
 
 These are Max-Speed (`ms`) results. The baseline is stock ROCm PyTorch for SAM and `audiocpp` Q8_0 for audio. YuE2’s default HTTP runs include score generation. The fixed-length test without planning measures the pipeline only.
 
@@ -36,6 +39,8 @@ See [all benchmarks](docs/BENCHMARKS.md) for test conditions, High-Precision res
 - **[Breeze-TTS-2 (`docs/models/breeze2.md`)](docs/models/breeze2.md)** — CPU-resident `T5Gemma2` embeddings, `U4A16` CFG-fused `B=2` backbone, single-graph 15-step Hybrid Depth Decoder, MIOpen-free `FP16`/`FP32` vocoder, PCM streaming
 - **[ACE Music V1 Flash (`docs/models/ace.md`)](docs/models/ace.md)** — Looped `Qwen3.5-2B` Gated DeltaNet (`U4A16 g=32` + `F32` states), paired prompt prefill, host-mapped text encoders, native `BF16` DiT and direct 7×7 audio output convolution
 - **[YuE2-3B (`docs/models/yue2.md`)](docs/models/yue2.md)** — `U4A16` AR MoT with 2Q-per-KV Split-K GQA & fused HIP Graph epilogues, single-chunk AR KV reuse, native RDNA 3.5 BF16 WMMA FlashAttention-2 + 9-NFE AB3 NAR solver, cached-plan Oobleck 1D VAE
+- **[Stable Audio 3 Small-SFX (`docs/models/sfx.md`)](docs/models/sfx.md)** — `FP16` T5Gemma + 0.5B DiT (8-step ping-pong) + `FP16` SAME-S decoder (`44.1 kHz` stereo up to 20 s)
+- **[DITTO Talking-Head (`docs/models/ditto.md`)](docs/models/ditto.md)** — Lossless `FP16` HuBERT (`B=8`) + 50-step LMDM + LivePortrait Winograd 2D/3D & Wave32 FFT 7×7×7 mask, non-atomic fused InstanceNorm, GTT-first 126 MiB scratch, Motion↔Render overlap, GPU paste-back with async double-buffered D2H (**20.98×** faster than `audio.cpp` HIP)
 
 ## Key Features
 
@@ -63,7 +68,9 @@ To pre-configure headlessly, copy `braid.example.toml` to `./data/braid.toml` be
 - **SAM 3.1 Vision:** `POST /v1/vision/sessions` *(alias `/v1/sessions`)*, `POST /v1/vision/sessions/{id}/segment`, `POST /v1/vision/sessions/{id}/detect`, `POST /v1/vision/segment`, `POST /v1/vision/detect`, `DELETE /v1/vision/sessions/{id}`, `GET /v1/vision/ws` *(alias `/v1/ws`)*
 - **Breeze-TTS-2 Speech:** `POST /v1/audio/speech` (WAV), `POST /v1/audio/speech/stream` (`24 kHz s16le` PCM), `GET /v1/audio/voices`
 - **ACE & YuE2 Music:** `POST /v1/music/generations` (`"model": "ace" | "yue2"`), `GET /v1/jobs/{id}`, `GET /v1/jobs/{id}/audio`
+- **Stable Audio 3 Small-SFX:** `POST /v1/audio/sound-effects`, `GET /v1/jobs/{id}`, `GET /v1/jobs/{id}/audio`
+- **DITTO Talking-Head Avatar:** `POST|GET /v1/avatar/sessions`, `DELETE /v1/avatar/sessions/{id}`, `POST /v1/avatar/sessions/{id}/render` (MJPEG), `GET /v1/avatar/sessions/{id}/stream` (WebSocket PCM16LE → JPEG), `POST /v1/avatar/jobs`, `GET /v1/avatar/jobs/{id}`, `GET /v1/avatar/jobs/{id}/stream`
 
 ## Licensing
 
-Original Rust server, scheduler, Web UI, and custom HIP kernels in `braid-halo` are licensed under **Apache-2.0**. Downloaded model weights from Hugging Face remain subject to their respective upstream licenses (Meta SAM License, BreezeBlue Research & Non-Commercial License, ACE-Step License, YuE2 License).
+Original Rust server, scheduler, Web UI, and custom HIP kernels in `braid-halo` are licensed under **Apache-2.0**. Downloaded model weights from Hugging Face remain subject to their respective upstream licenses (Meta SAM License, BreezeBlue Research & Non-Commercial License, ACE-Step License, YuE2 License, Stability AI Community License + Gemma Terms of Use, and DITTO Apache-2.0 / LivePortrait MIT / MediaPipe Apache-2.0 / InsightFace Non-Commercial Research).

@@ -3,6 +3,7 @@ use crate::config::{BraidConfig, ModelId, QuantProfile, Residency};
 use crate::downloader::{DownloadProgress, DownloadTracker};
 use crate::engines::breeze2::ffi::BreezeEngine;
 use crate::engines::breeze2::voices::VoiceStore;
+use crate::engines::ditto::pipeline::DittoEngine;
 use crate::engines::music::ace_pipeline::AcePipeline;
 use crate::engines::music::yue2_pipeline::Yue2Pipeline;
 use crate::engines::sam31::session::GpuRuntime as SamRuntime;
@@ -27,6 +28,7 @@ pub enum LoadedEngine {
     Ace(Arc<StdMutex<AcePipeline>>),
     Yue2(Arc<StdMutex<Yue2Pipeline>>),
     Sfx(Arc<StdMutex<SfxPipeline>>),
+    Ditto(Arc<DittoEngine>),
 }
 
 struct SlotState {
@@ -98,6 +100,7 @@ impl LoadedEngine {
             LoadedEngine::Ace(a) => LoadedEngine::Ace(a.clone()),
             LoadedEngine::Yue2(a) => LoadedEngine::Yue2(a.clone()),
             LoadedEngine::Sfx(a) => LoadedEngine::Sfx(a.clone()),
+            LoadedEngine::Ditto(a) => LoadedEngine::Ditto(a.clone()),
         }
     }
 }
@@ -384,6 +387,19 @@ impl ModelManager {
                     let tune_cache = data_dir.join("cache").join("sfx-gemm-tune.bin");
                     let pipe = SfxPipeline::load(&dir, steps, Some(&tune_cache))?;
                     Ok(LoadedEngine::Sfx(Arc::new(StdMutex::new(pipe))))
+                }
+                ModelId::Ditto => {
+                    let bundled_tune = dir.join("ditto_tune.bin");
+                    let cache_tune = data_dir.join("cache").join("ditto-gemm-tune.bin");
+                    let tune_path = if cache_tune.is_file() {
+                        cache_tune
+                    } else if bundled_tune.is_file() {
+                        bundled_tune
+                    } else {
+                        cache_tune
+                    };
+                    let engine = DittoEngine::load_with_tune(&dir, &dir, Some(&tune_path))?;
+                    Ok(LoadedEngine::Ditto(Arc::new(engine)))
                 }
             }
         })

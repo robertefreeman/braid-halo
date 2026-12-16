@@ -262,6 +262,7 @@ function limitsHtml(id,lim){
     `<label class="sw fld"><input type="checkbox" data-path="${p('enable_pcs')}" data-kind="bool"${lim.enable_pcs!==false?' checked':''}><span>Open-vocab PCS<small>Off = PVS only.</small></span></label>`;
   if(id==='breeze2')return num(p('max_duration_sec'),'Max duration (s)',lim.max_duration_sec??120,{kind:'float',min:5,max:600,step:'any'})+num(p('max_chars'),'Max characters',lim.max_chars??4000,{min:100,max:20000});
   if(id==='sfx')return num(p('max_duration_sec'),'Max duration (s)',lim.max_duration_sec??20,{kind:'float',min:0.5,max:20,step:'any',help:'Up to 20 s (the engine caps duration plus 3 s tail padding).'})+num(p('max_chars'),'Max prompt characters',lim.max_chars??2000,{min:50,max:2000})+num(p('default_steps'),'Default steps',lim.default_steps??8,{min:1,max:64,help:'The model is trained for 8.'});
+  if(id==='ditto')return num(p('max_duration_sec'),'Max duration (s)',lim.max_duration_sec??120,{kind:'float',min:1,max:600,step:'any'})+num(p('max_sessions'),'Max sessions',lim.max_sessions??4,{min:1,max:32,help:'Concurrent portrait sessions.'})+num(p('default_steps'),'DDIM steps',lim.default_steps??50,{min:5,max:100,help:'50 = lossless parity; 25 = faster motion.'});
   return num(p('max_duration_sec'),'Max duration (s)',lim.max_duration_sec??240,{kind:'float',min:5,max:600,step:'any'})+num(p('default_steps'),'Default steps',lim.default_steps??(id==='ace'?9:8),{min:2,max:32});
 }
 function cardHtml(m){

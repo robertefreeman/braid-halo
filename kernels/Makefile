@@ -1,7 +1,7 @@
 
-.PHONY: all clean sam31 music breeze2 sfx
+.PHONY: all clean sam31 music breeze2 sfx ditto
 
-all: sam31 music breeze2 sfx
+all: sam31 music breeze2 sfx ditto
 
 sam31:
 	$(MAKE) -C sam31 libhalo_sam.a
@@ -15,7 +15,11 @@ breeze2:
 sfx:
 	$(MAKE) -C sfx libhalo_sfx.a
 
+ditto:
+	$(MAKE) -C ditto libhalo_ditto.a
+
 clean:
+	$(MAKE) -C ditto clean
 	$(MAKE) -C sfx clean
 	$(MAKE) -C sam31 clean
 	$(MAKE) -C music clean

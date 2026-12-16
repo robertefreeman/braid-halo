@@ -141,3 +141,21 @@ These are the latest recorded High-Precision (`hp`) timings. They were not remea
 - Resident GPU GTT: 5.86 GiB for `ms`. The `audiocpp` baseline used 19.9 GiB.
 - Top-64 AR logit cosine: 0.999987 for `hp`, 0.999658 for `ms`, both with exact argmax.
 - NAR against the 32-step reference: 34.66 dB SNR (0.99983 cosine) for `hp` with 16 midpoint steps, and 25.10 dB (0.99847 cosine) for `ms` with eight AB3 intervals and nine evaluations. The Oobleck VAE measured 52.76 dB SNR against FP32 (0.027 real-time factor).
+
+---
+
+## 6. DITTO Talking-Head (`ditto` — Audio-Driven Avatar Video)
+
+Baseline: source-built **`0xShug0/audio.cpp` HIP** (`ggml`, `-DENGINE_HIP_STRIX_HALO_OPTIMIZATIONS=ON -DGPU_TARGETS=gfx1151`) on the same `gfx1151` host (`mona-lisa.jpg` `768×1162` + `driving-speech.wav` `15.7547 s`, 394 frames @ `25 FPS`, 50 DDIM steps, lossless FP16). Prebuilt `audiocpp` Vulkan fails on `IM2COL_3D` and CPU crashes on `AMX`.
+
+| Workload / Metric | `audio.cpp` HIP (`ggml`) | Current `braid-halo` (`ditto`) | Improvement |
+|---|---:|---:|---:|
+| End-to-end session wall (394 frames) | 355.76 s (`RTF 22.58`) | **16.96 s (`RTF 1.076`)** | **20.98× faster** |
+| Pipeline wall (motion + render + composite) | 355.44 s (`1.11 FPS`) | **16.41 s (`24.01 FPS`)** | **21.66× faster** |
+| Neural render (`512×512` LivePortrait) | 882.4 ms/frame (`1.13 FPS`) | **38.18 ms/frame (`26.19 FPS`)** | **23.1× faster** |
+| Motion (`HuBERT + 6× LMDM 50-step`) | 7.77 s (`518 ms/window`) | **1.31–1.41 s (`134 ms/window`, overlapped)** | **5.5–5.9× faster** |
+| Renderer GPU compute scratch | 6,199.5 MiB | **126.0 MiB** (GTT-first, `+2.68 MiB` VRAM delta) | **49.2× smaller** |
+
+**Lossless Parity vs. `audio.cpp` HIP Golden:**
+- Component tests: HuBERT `cos = 0.999949–0.999953`, LMDM `cos = 0.999991`, LivePortrait render `cos = 0.999993` (`PSNR 56.83–57.13 dB` F32, `58.91 dB` U8).
+- End-to-end composited frames `{0, 50, 100, 200, 300, 393}`: **`cos = 0.999959–0.999966`**, **`PSNR = 51.04–51.79 dB`** (`max_px_diff = 13–15`). See [`docs/models/ditto.md`](models/ditto.md).

@@ -10,10 +10,18 @@ pub enum ModelId {
     Ace,
     Yue2,
     Sfx,
+    Ditto,
 }
 
 impl ModelId {
-    pub const ALL: [ModelId; 5] = [ModelId::Sam31, ModelId::Breeze2, ModelId::Ace, ModelId::Yue2, ModelId::Sfx];
+    pub const ALL: [ModelId; 6] = [
+        ModelId::Sam31,
+        ModelId::Breeze2,
+        ModelId::Ace,
+        ModelId::Yue2,
+        ModelId::Sfx,
+        ModelId::Ditto,
+    ];
 
     pub fn as_str(&self) -> &'static str {
         match self {
@@ -22,6 +30,7 @@ impl ModelId {
             ModelId::Ace => "ace",
             ModelId::Yue2 => "yue2",
             ModelId::Sfx => "sfx",
+            ModelId::Ditto => "ditto",
         }
     }
 
@@ -34,6 +43,7 @@ impl ModelId {
             "ace" | "ace-music" | "ace-music-v1-flash" | "ace-ms" | "ace-hp" => Some(ModelId::Ace),
             "yue2" | "yue2-3b" | "yue2-ms" | "yue2-hp" => Some(ModelId::Yue2),
             "sfx" | "sa3" | "sound-effects" | "stable-audio-3-small-sfx" => Some(ModelId::Sfx),
+            "ditto" | "ditto-talkinghead" | "avatar" => Some(ModelId::Ditto),
             _ => None,
         }
     }
@@ -275,6 +285,22 @@ impl Default for BraidConfig {
                     max_duration_sec: Some(20.0),
                     max_chars: Some(2000),
                     default_steps: Some(8),
+                    ..Default::default()
+                },
+            },
+        );
+        models.insert(
+            "ditto".to_string(),
+            ModelEntryConfig {
+                enabled: false,
+                profile: QuantProfile::Ms,
+                residency: Residency::Cold,
+                evict_after_sec: None,
+                local_dir: None,
+                limits: ModelLimits {
+                    max_duration_sec: Some(120.0),
+                    max_sessions: Some(4),
+                    default_steps: Some(50),
                     ..Default::default()
                 },
             },

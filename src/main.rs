@@ -142,6 +142,17 @@ async fn async_main() {
         .route("/v1/jobs/:id/audio", get(routes::music::get_job_audio))
         // Stable Audio 3 Small-SFX sound effects (same async job contract as music)
         .route("/v1/audio/sound-effects", post(routes::sfx::create_sound_effect))
+        // DITTO Talking-Head Avatar (sessions, MJPEG render, async jobs, WebSocket streaming)
+        .route(
+            "/v1/avatar/sessions",
+            post(routes::ditto::create_session).get(routes::ditto::list_sessions),
+        )
+        .route("/v1/avatar/sessions/:id", delete(routes::ditto::delete_session))
+        .route("/v1/avatar/sessions/:id/render", post(routes::ditto::render_session))
+        .route("/v1/avatar/sessions/:id/stream", get(routes::ditto::ws_stream))
+        .route("/v1/avatar/jobs", post(routes::ditto::create_job))
+        .route("/v1/avatar/jobs/:id", get(routes::ditto::get_job))
+        .route("/v1/avatar/jobs/:id/stream", get(routes::ditto::stream_job))
         .layer(middleware::from_fn_with_state(
             manager.config.clone(),
             optional_bearer_auth,

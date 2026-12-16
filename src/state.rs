@@ -107,6 +107,7 @@ pub struct AppState {
     pub manager: Arc<ModelManager>,
     pub scheduler: PriorityScheduler,
     pub jobs: Arc<Mutex<HashMap<String, MusicJobRecord>>>,
+    pub ditto: Arc<crate::routes::ditto::DittoStore>,
 }
 
 impl AppState {
@@ -118,6 +119,7 @@ impl AppState {
                 cfg.scheduler.max_queued_jobs,
             ),
             jobs: Arc::new(Mutex::new(HashMap::new())),
+            ditto: Arc::new(crate::routes::ditto::DittoStore::default()),
         }
     }
 
