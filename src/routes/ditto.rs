@@ -1,5 +1,7 @@
 use crate::config::ModelId;
 use crate::engines::ditto::audio;
+#[cfg(feature = "ditto-mp4")]
+use crate::engines::ditto::mp4::{Mp4Audio, Mp4Options, Mp4Writer};
 use crate::engines::ditto::pipeline::{
     DittoEngine, FrameRendererState, MotionStreamer, PortraitSession, RenderOptions,
 };
@@ -23,7 +25,32 @@ use tokio::sync::{mpsc, Notify};
 use tokio_stream::wrappers::ReceiverStream;
 use uuid::Uuid;
 
+#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum JobOutput {
+    Mjpeg,
+    Mp4,
+}
+
+impl JobOutput {
+    fn parse(value: Option<&str>) -> Result<Self, &'static str> {
+        match value {
+            None | Some("mjpeg") => Ok(Self::Mjpeg),
+            Some("mp4") => Ok(Self::Mp4),
+            _ => Err("output must be mjpeg or mp4"),
+        }
+    }
+}
+
+#[cfg(feature = "ditto-mp4")]
+const MAX_MP4_JOBS: usize = 8;
+
 pub struct DittoJobRecord {
+    output: JobOutput,
+    #[cfg(feature = "ditto-mp4")]
+    created: Instant,
+    #[cfg(feature = "ditto-mp4")]
+    mp4: Option<Bytes>,
     pub id: String,
     pub status: String, // queued | running | done | error
     pub frames_rendered: usize,
@@ -57,6 +84,12 @@ pub struct RenderQuery {
     steps: Option<usize>,
     seed: Option<u64>,
     guidance: Option<f32>,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct JobQuery {
+    output: Option<String>,
+    qp: Option<u8>,
 }
 
 impl RenderQuery {
@@ -93,7 +126,7 @@ async fn extract_multipart_field(
     wanted: &[&str],
 ) -> Result<HashMap<String, Vec<u8>>, Response> {
     let mut out = HashMap::new();
-    while let Ok(Some(field)) = mp.next_field().await {
+    while let Some(field) = mp.next_field().await.map_err(|e| e.into_response())? {
         let name = field.name().unwrap_or("").to_string();
         if wanted.contains(&name.as_str()) {
             let data = field.bytes().await.map_err(|e| {
@@ -327,14 +360,15 @@ pub async fn render_session(
         .unwrap()
 }
 
-pub async fn create_job(
+pub(crate) async fn create_job(
     State(st): State<AppState>,
     Query(query): Query<RenderQuery>,
+    Query(job): Query<JobQuery>,
     mp: Multipart,
 ) -> Response {
     let mut fields = match extract_multipart_field(
         mp,
-        &["image", "session_id", "audio", "quality", "steps", "seed"],
+        &["image", "session_id", "audio", "output"],
     )
     .await
     {
@@ -346,6 +380,24 @@ pub async fn create_job(
         Some(b) => b,
         None => return (StatusCode::BAD_REQUEST, "missing audio field").into_response(),
     };
+    let field_output = match fields.get("output").map(|v| std::str::from_utf8(v)).transpose() {
+        Ok(format) => format,
+        Err(_) => return (StatusCode::BAD_REQUEST, "invalid output field").into_response(),
+    };
+    if matches!((job.output.as_deref(), field_output), (Some(a), Some(b)) if a != b) {
+        return (StatusCode::BAD_REQUEST, "conflicting output values").into_response();
+    }
+    let output = match JobOutput::parse(job.output.as_deref().or(field_output)) {
+        Ok(format) => format,
+        Err(e) => return (StatusCode::BAD_REQUEST, e).into_response(),
+    };
+    if job.qp.is_some_and(|q| output != JobOutput::Mp4 || q > 51) {
+        return (StatusCode::BAD_REQUEST, "qp (0–51) applies only to MP4").into_response();
+    }
+    #[cfg(not(feature = "ditto-mp4"))]
+    if output == JobOutput::Mp4 {
+        return (StatusCode::NOT_IMPLEMENTED, "this build does not enable ditto-mp4").into_response();
+    }
     let session_id = fields
         .remove("session_id")
         .and_then(|b| String::from_utf8(b).ok());
@@ -362,11 +414,42 @@ pub async fn create_job(
         None
     };
 
-    let (sr, samples) = match audio::decode_wav(&audio_bytes) {
-        Ok(v) => v,
-        Err(e) => return (StatusCode::BAD_REQUEST, e).into_response(),
+    let audio = match tokio::task::spawn_blocking(move || {
+        let wav = audio::parse_wav(&audio_bytes)?;
+        #[cfg(feature = "ditto-mp4")]
+        let source = if output == JobOutput::Mp4 {
+            if !(1..=2).contains(&wav.channels) || rusty_aac::sf_index_for_rate(wav.sample_rate).is_none() {
+                return Err("MP4 requires a mono or stereo WAV at a standard AAC sample rate".into());
+            }
+            if wav.frame_count() > 120 * wav.sample_rate as usize {
+                return Err("MP4 jobs support at most 120 seconds of audio".into());
+            }
+            Some(Mp4Audio {
+                sample_rate: wav.sample_rate,
+                channels: wav.channels,
+                interleaved: wav.interleaved(),
+            })
+        } else {
+            None
+        };
+        let mono = wav.mono();
+        if mono.is_empty() {
+            return Err("WAV contains no audio samples".to_string());
+        }
+        let pcm16k = audio::resample_to_16k(&mono, wav.sample_rate);
+        #[cfg(feature = "ditto-mp4")]
+        return Ok((pcm16k, source));
+        #[cfg(not(feature = "ditto-mp4"))]
+        Ok(pcm16k)
+    }).await {
+        Ok(Ok(audio)) => audio,
+        Ok(Err(e)) => return (StatusCode::BAD_REQUEST, e).into_response(),
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     };
-    let pcm16k = audio::resample_to_16k(&samples, sr);
+    #[cfg(feature = "ditto-mp4")]
+    let (pcm16k, source_audio) = audio;
+    #[cfg(not(feature = "ditto-mp4"))]
+    let pcm16k = audio;
     let audio_seconds = pcm16k.len() as f64 / 16000.0;
     let total_frames = (pcm16k.len() + 639) / 640;
 
@@ -377,6 +460,11 @@ pub async fn create_job(
 
     let jid = Uuid::new_v4().simple().to_string();
     let rec = Arc::new(Mutex::new(DittoJobRecord {
+        output,
+        #[cfg(feature = "ditto-mp4")]
+        created: Instant::now(),
+        #[cfg(feature = "ditto-mp4")]
+        mp4: None,
         id: jid.clone(),
         status: "queued".into(),
         frames_rendered: 0,
@@ -386,11 +474,35 @@ pub async fn create_job(
         rtf: 0.0,
         audio_seconds,
         error: None,
-        frames: Vec::with_capacity(total_frames),
+        frames: Vec::new(),
         finished: false,
         notify: Arc::new(Notify::new()),
     }));
-    st.ditto.jobs.lock().unwrap().insert(jid.clone(), rec.clone());
+    {
+        let mut jobs = st.ditto.jobs.lock().unwrap();
+        #[cfg(feature = "ditto-mp4")]
+        if output == JobOutput::Mp4 {
+            let mut count = 0;
+            let mut oldest_finished = None;
+            for (id, record) in jobs.iter() {
+                let record = record.lock().unwrap();
+                if record.output == JobOutput::Mp4 {
+                    count += 1;
+                    if record.finished && oldest_finished.as_ref().is_none_or(|(_, t)| record.created < *t) {
+                        oldest_finished = Some((id.clone(), record.created));
+                    }
+                }
+            }
+            if count >= MAX_MP4_JOBS {
+                if let Some((id, _)) = oldest_finished {
+                    jobs.remove(&id);
+                } else {
+                    return (StatusCode::TOO_MANY_REQUESTS, "too many MP4 jobs").into_response();
+                }
+            }
+        }
+        jobs.insert(jid.clone(), rec.clone());
+    }
 
     let st_bg = st.clone();
     tokio::spawn(async move {
@@ -444,7 +556,9 @@ pub async fn create_job(
         }
         query.apply(&mut opts);
 
-        let _ = tokio::task::spawn_blocking(move || {
+        let worker_rec = rec.clone();
+        let worker = tokio::task::spawn_blocking(move || {
+            let rec = worker_rec;
             let _guard = guard;
             let _permit = permit;
             let started = Instant::now();
@@ -468,7 +582,29 @@ pub async fn create_job(
             };
 
             let notify = rec.lock().unwrap().notify.clone();
-            let rres = engine.run_overlapped_pipeline_with_tap(
+            let rres = (|| -> Result<Option<Bytes>, String> {
+                #[cfg(feature = "ditto-mp4")]
+                if let Some(audio) = source_audio {
+                    let mut mp4_opts = Mp4Options::new(session.width, session.height);
+                    if let Some(qp) = job.qp {
+                        mp4_opts.qp = qp;
+                    }
+                    let mut writer = Mp4Writer::new(mp4_opts, audio)?;
+                    engine.run_overlapped_pipeline_with_tap(
+                        &session,
+                        &pcm16k,
+                        &opts,
+                        false,
+                        None::<Arc<dyn Fn(usize, &[u8]) -> Result<(), String> + Send + Sync>>,
+                        |_, rgb| {
+                            writer.push_rgb24(&rgb)?;
+                            rec.lock().unwrap().frames_rendered = writer.frames_pushed();
+                            Ok(())
+                        },
+                    )?;
+                    return writer.finish().map(|bytes| Some(Bytes::from(bytes)));
+                }
+                engine.run_overlapped_pipeline_with_tap(
                 &session,
                 &pcm16k,
                 &opts,
@@ -482,7 +618,9 @@ pub async fn create_job(
                     notify.notify_waiters();
                     Ok(())
                 },
-            );
+            )?;
+                Ok(None)
+            })();
 
             let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
             let mut j = rec.lock().unwrap();
@@ -498,7 +636,11 @@ pub async fn create_job(
                 0.0
             };
             match rres {
-                Ok(_) => j.status = "done".into(),
+                Ok(_artifact) => {
+                    #[cfg(feature = "ditto-mp4")]
+                    { j.mp4 = _artifact; }
+                    j.status = "done".into();
+                }
                 Err(e) => {
                     j.status = "error".into();
                     j.error = Some(e);
@@ -506,14 +648,21 @@ pub async fn create_job(
             }
             j.finished = true;
             j.notify.notify_waiters();
-        })
-        .await;
+        });
+        if let Err(e) = worker.await {
+            let mut j = rec.lock().unwrap_or_else(|e| e.into_inner());
+            j.status = "error".into();
+            j.error = Some(format!("avatar worker failed: {e}"));
+            j.finished = true;
+            j.notify.notify_waiters();
+        }
     });
 
     (
         StatusCode::ACCEPTED,
         Json(serde_json::json!({
             "job_id": jid,
+            "output": output,
             "status": "queued",
             "total_frames": total_frames,
         })),
@@ -529,6 +678,7 @@ pub async fn get_job(State(st): State<AppState>, Path(id): Path<String>) -> Resp
     let j = rec.lock().unwrap();
     Json(serde_json::json!({
         "job_id": j.id,
+        "output": j.output,
         "status": j.status,
         "frames_rendered": j.frames_rendered,
         "total_frames": j.total_frames,
@@ -541,24 +691,57 @@ pub async fn get_job(State(st): State<AppState>, Path(id): Path<String>) -> Resp
     .into_response()
 }
 
+pub async fn get_job_mp4(State(st): State<AppState>, Path(id): Path<String>) -> Response {
+    #[cfg(not(feature = "ditto-mp4"))]
+    {
+        let _ = (st, id);
+        (StatusCode::NOT_IMPLEMENTED, "this build does not enable ditto-mp4").into_response()
+    }
+    #[cfg(feature = "ditto-mp4")]
+    {
+        let rec = match st.ditto.jobs.lock().unwrap().get(&id).cloned() {
+            Some(r) => r,
+            None => return (StatusCode::NOT_FOUND, "job not found").into_response(),
+        };
+        let j = rec.lock().unwrap();
+        if j.output != JobOutput::Mp4 {
+            return (StatusCode::NOT_FOUND, "job has no MP4 output").into_response();
+        }
+        match &j.mp4 {
+            Some(mp4) => (
+                [(header::CONTENT_TYPE, "video/mp4"), (header::CACHE_CONTROL, "private, no-store"),
+                 (header::CONTENT_DISPOSITION, "attachment; filename=avatar.mp4")],
+                mp4.clone(),
+            ).into_response(),
+            None if j.finished => (StatusCode::CONFLICT, "MP4 job failed; see job status").into_response(),
+            None => (StatusCode::CONFLICT, "MP4 job is not ready").into_response(),
+        }
+    }
+}
+
 pub async fn stream_job(State(st): State<AppState>, Path(id): Path<String>) -> Response {
     let rec = match st.ditto.jobs.lock().unwrap().get(&id).cloned() {
         Some(r) => r,
         None => return (StatusCode::NOT_FOUND, "job not found").into_response(),
     };
 
+    if rec.lock().unwrap().output != JobOutput::Mjpeg {
+        return (StatusCode::NOT_FOUND, "job has no MJPEG stream").into_response();
+    }
     let (tx, rx) = mpsc::channel::<Result<Bytes, std::io::Error>>(16);
     tokio::spawn(async move {
+        let notify = rec.lock().unwrap().notify.clone();
         let mut cursor = 0usize;
         loop {
-            let (batch, finished, notify, err) = {
+            let notified = notify.notified();
+            let (batch, finished, err) = {
                 let j = rec.lock().unwrap();
                 let slice = if cursor < j.frames.len() {
                     j.frames[cursor..].to_vec()
                 } else {
                     Vec::new()
                 };
-                (slice, j.finished, j.notify.clone(), j.error.clone())
+                (slice, j.finished, j.error.clone())
             };
             for part in batch {
                 cursor += 1;
@@ -572,7 +755,7 @@ pub async fn stream_job(State(st): State<AppState>, Path(id): Path<String>) -> R
                 }
                 break;
             }
-            notify.notified().await;
+            notified.await;
         }
     });
 

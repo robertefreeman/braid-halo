@@ -1,7 +1,43 @@
 use std::f32::consts::PI;
 
-/// Decode a WAV byte slice into (sample_rate, mono_f32_samples in [-1.0, 1.0]).
 pub fn decode_wav(bytes: &[u8]) -> Result<(u32, Vec<f32>), String> {
+    let wav = parse_wav(bytes)?;
+    Ok((wav.sample_rate, wav.mono()))
+}
+
+pub struct WavPcm<'a> {
+    pub sample_rate: u32,
+    pub channels: u16,
+    data: &'a [u8],
+    sample_bytes: usize,
+    decode: fn(&[u8]) -> f32,
+}
+
+impl WavPcm<'_> {
+    fn frames(&self) -> impl Iterator<Item = &[u8]> {
+        self.data.chunks_exact(self.sample_bytes * usize::from(self.channels))
+    }
+
+    pub fn mono(&self) -> Vec<f32> {
+        self.frames().map(|frame| {
+            let sum: f32 = frame.chunks_exact(self.sample_bytes).map(self.decode).sum();
+            (sum / f32::from(self.channels)).clamp(-1.0, 1.0)
+        }).collect()
+    }
+
+    #[cfg(feature = "ditto-mp4")]
+    pub fn frame_count(&self) -> usize {
+        self.data.len() / (self.sample_bytes * usize::from(self.channels))
+    }
+
+    #[cfg(feature = "ditto-mp4")]
+    pub fn interleaved(&self) -> Vec<f32> {
+        self.frames().flat_map(|frame| frame.chunks_exact(self.sample_bytes))
+            .map(self.decode).collect()
+    }
+}
+
+pub fn parse_wav(bytes: &[u8]) -> Result<WavPcm<'_>, String> {
     if bytes.len() < 12 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
         return Err("invalid WAV header (expected RIFF/WAVE)".into());
     }
@@ -38,72 +74,14 @@ pub fn decode_wav(bytes: &[u8]) -> Result<(u32, Vec<f32>), String> {
     if channels == 0 || sample_rate == 0 {
         return Err("WAV missing valid fmt chunk".into());
     }
-    let ch = channels as usize;
-    let mono = match (format_tag, bits_per_sample) {
-        (1, 16) => {
-            let frames = data.len() / (2 * ch);
-            let mut out = Vec::with_capacity(frames);
-            for f in 0..frames {
-                let mut acc = 0.0f32;
-                for c in 0..ch {
-                    let off = (f * ch + c) * 2;
-                    let s = i16::from_le_bytes(data[off..off + 2].try_into().unwrap());
-                    acc += (s as f32) / 32768.0f32;
-                }
-                out.push(acc / ch as f32);
-            }
-            out
-        }
-        (1, 24) => {
-            let frames = data.len() / (3 * ch);
-            let mut out = Vec::with_capacity(frames);
-            for f in 0..frames {
-                let mut acc = 0.0f32;
-                for c in 0..ch {
-                    let off = (f * ch + c) * 3;
-                    let raw = ((data[off] as i32) << 8)
-                        | ((data[off + 1] as i32) << 16)
-                        | ((data[off + 2] as i32) << 24);
-                    acc += (raw >> 8) as f32 / 8388608.0f32;
-                }
-                out.push(acc / ch as f32);
-            }
-            out
-        }
-        (1, 32) => {
-            let frames = data.len() / (4 * ch);
-            let mut out = Vec::with_capacity(frames);
-            for f in 0..frames {
-                let mut acc = 0.0f32;
-                for c in 0..ch {
-                    let off = (f * ch + c) * 4;
-                    let s = i32::from_le_bytes(data[off..off + 4].try_into().unwrap());
-                    acc += (s as f64 / 2147483648.0f64) as f32;
-                }
-                out.push(acc / ch as f32);
-            }
-            out
-        }
-        (3, 32) => {
-            let frames = data.len() / (4 * ch);
-            let mut out = Vec::with_capacity(frames);
-            for f in 0..frames {
-                let mut acc = 0.0f32;
-                for c in 0..ch {
-                    let off = (f * ch + c) * 4;
-                    acc += f32::from_le_bytes(data[off..off + 4].try_into().unwrap());
-                }
-                out.push((acc / ch as f32).clamp(-1.0, 1.0));
-            }
-            out
-        }
-        _ => {
-            return Err(format!(
-                "unsupported WAV format tag={format_tag} bits={bits_per_sample}"
-            ))
-        }
+    let (sample_bytes, decode): (usize, fn(&[u8]) -> f32) = match (format_tag, bits_per_sample) {
+        (1, 16) => (2, |b| f32::from(i16::from_le_bytes(b.try_into().unwrap())) / 32768.0),
+        (1, 24) => (3, |b| (i32::from_le_bytes([0, b[0], b[1], b[2]]) >> 8) as f32 / 8388608.0),
+        (1, 32) => (4, |b| (f64::from(i32::from_le_bytes(b.try_into().unwrap())) / 2147483648.0) as f32),
+        (3, 32) => (4, |b| f32::from_le_bytes(b.try_into().unwrap())),
+        _ => return Err(format!("unsupported WAV format tag={format_tag} bits={bits_per_sample}")),
     };
-    Ok((sample_rate, mono))
+    Ok(WavPcm { sample_rate, channels, data, sample_bytes, decode })
 }
 
 pub fn pcm16le_to_f32(bytes: &[u8]) -> Vec<f32> {

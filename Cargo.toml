@@ -26,6 +26,13 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 uuid = { version = "1", features = ["v4"] }
 
+rusty_aac = { version = "=2.3.0", optional = true }
+rusty_h264-encoder = { version = "=0.17.4", default-features = false, features = ["std", "asm"], optional = true }
+rusty_h264-common = { version = "=0.17.4", default-features = false, features = ["std", "asm"], optional = true }
+
+[features]
+ditto-mp4 = ["dep:rusty_aac", "dep:rusty_h264-encoder", "dep:rusty_h264-common"]
+
 [profile.release]
 opt-level = 3
 lto = "thin"

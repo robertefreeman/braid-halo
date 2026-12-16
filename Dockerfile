@@ -21,7 +21,8 @@ COPY docker/ docker/
 ENV HALO_KERNELS_DIR=/build/kernels \
     HALO_ROCM_LIB=/usr/local/lib/python3.12/dist-packages/_rocm_sdk_devel/lib
 
-RUN RUSTFLAGS="-C target-cpu=znver5" cargo build --release && \
+ARG BRAID_FEATURES=""
+RUN RUSTFLAGS="-C target-cpu=znver5" cargo build --release --features "$BRAID_FEATURES" && \
     strip /build/target/release/braid-halo
 
 # Assemble minimal FROM scratch rootfs:

@@ -153,6 +153,7 @@ async fn async_main() {
         .route("/v1/avatar/jobs", post(routes::ditto::create_job))
         .route("/v1/avatar/jobs/:id", get(routes::ditto::get_job))
         .route("/v1/avatar/jobs/:id/stream", get(routes::ditto::stream_job))
+        .route("/v1/avatar/jobs/:id/mp4", get(routes::ditto::get_job_mp4))
         .layer(middleware::from_fn_with_state(
             manager.config.clone(),
             optional_bearer_auth,

@@ -75,6 +75,30 @@ Weights are hosted at [`robrary/ditto-talkinghead-f16-halo`](https://huggingface
 
 ---
 
+## Optional MP4 output
+
+Build with `cargo build --release --features ditto-mp4`, or pass
+`--build-arg BRAID_FEATURES=ditto-mp4` to `docker build`. Default builds do not
+link the codecs. The MP4 path adds no service, runtime packages or FFmpeg.
+
+1. `POST /v1/avatar/jobs?output=mp4` with multipart `image` and `audio` (WAV),
+   or use `session_id` instead of `image`. `output=mp4` can also be a multipart
+   field. Optional query parameter `qp` (0–51, default 23): lower is higher quality.
+2. Poll `GET /v1/avatar/jobs/{id}` until `status` is `done` (or `error`).
+3. `GET /v1/avatar/jobs/{id}/mp4` downloads the file as `video/mp4`.
+   A job that is not ready or failed returns `409`; a missing job or an MJPEG
+   job returns `404`. MP4 requests on builds without the feature return `501`.
+
+MP4 contains H.264 at 25 fps (BT.709, 4:2:0) and AAC-LC at the uploaded WAV's
+sample rate and channel count. Use mono or stereo WAV at a standard AAC sample
+rate, up to 120 seconds. Odd output dimensions lose one pixel on the right or
+bottom to fit 4:2:0. Jobs do not keep JPEG copies. In-memory MP4 results are
+lost on restart; new submissions evict the oldest completed MP4 job once eight
+MP4 jobs are retained. The H.264 payload is limited to 32 MiB per job.
+
+Omit `output` to keep the existing MJPEG job and `/stream` endpoint. Session
+render and WebSocket streaming are unchanged.
+
 ## License & Attribution
 
 Engine code in `braid-halo` is **Apache-2.0**. Downloaded model weights (`robrary/ditto-talkinghead-f16-halo`) are **non-commercial research only** because the combined checkpoint bundles **InsightFace** (`SCRFD` / `2d106det`) weights alongside **DITTO** (`Apache-2.0`), **LivePortrait** (`MIT`), and **MediaPipe** (`Apache-2.0`).

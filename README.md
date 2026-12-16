@@ -69,7 +69,7 @@ To pre-configure headlessly, copy `braid.example.toml` to `./data/braid.toml` be
 - **Breeze-TTS-2 Speech:** `POST /v1/audio/speech` (WAV), `POST /v1/audio/speech/stream` (`24 kHz s16le` PCM), `GET /v1/audio/voices`
 - **ACE & YuE2 Music:** `POST /v1/music/generations` (`"model": "ace" | "yue2"`), `GET /v1/jobs/{id}`, `GET /v1/jobs/{id}/audio`
 - **Stable Audio 3 Small-SFX:** `POST /v1/audio/sound-effects`, `GET /v1/jobs/{id}`, `GET /v1/jobs/{id}/audio`
-- **DITTO Talking-Head Avatar:** `POST|GET /v1/avatar/sessions`, `DELETE /v1/avatar/sessions/{id}`, `POST /v1/avatar/sessions/{id}/render` (MJPEG), `GET /v1/avatar/sessions/{id}/stream` (WebSocket PCM16LE → JPEG), `POST /v1/avatar/jobs`, `GET /v1/avatar/jobs/{id}`, `GET /v1/avatar/jobs/{id}/stream`
+- **DITTO Talking-Head Avatar:** `POST|GET /v1/avatar/sessions`, `DELETE /v1/avatar/sessions/{id}`, `POST /v1/avatar/sessions/{id}/render` (MJPEG), `GET /v1/avatar/sessions/{id}/stream` (WebSocket PCM16LE → JPEG), `POST /v1/avatar/jobs`, `GET /v1/avatar/jobs/{id}`, `GET /v1/avatar/jobs/{id}/stream`. Optional [MP4 output](docs/models/ditto.md#optional-mp4-output) accepts a portrait and WAV and returns a downloadable H.264/AAC file.
 
 ## Licensing
 
