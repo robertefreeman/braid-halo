@@ -1,12 +1,17 @@
 # braid-halo
 
-**Braid** is a fast, lightweight AI media server built specifically for **AMD Strix Halo** mini-PCs and workstations (Ryzen AI MAX+ / Radeon 8060S). It runs six local models — **image segmentation**, **text-to-speech & voice design**, **two music generators**, **sound effects**, and **talking-head avatar video** — behind a single web dashboard and API (`:8000`).
+**`braid-halo`** builds custom, bare-metal HIP + Rust inference engines for specialized and less-mainstream models—multimodal networks, audio/video generators, and language models that don't have dedicated, heavily optimized community inference engines behind them.
+
+Rather than settling for generic PyTorch or unoptimized runtimes, the goal of this project is to target **AMD Strix Halo** (`Ryzen AI MAX+ 395` / `Radeon 8060S`, `gfx1151`) directly with hand-tuned custom GPU kernels, architecture-aware memory layouts, and zero Python/PyTorch/MIOpen overhead—**maximizing throughput without degrading output quality**.
+
+Today, Braid serves six local models — **image segmentation**, **text-to-speech & voice design**, **two music generators**, **sound effects**, and **talking-head avatar video** — behind a single lightweight web dashboard and unified API (`:8000`).
 
 ### Why Braid?
-- **Tiny 63.2 MB Docker image:** Typical ROCm PyTorch containers weigh `25+ GB` (and even a minimal ROCm runtime starts over `1 GB`). Braid ships as a `FROM scratch` container with a custom `121 KB` ROCm loader (`mini-comgr`) and zero Python, PyTorch, MIOpen, or LLVM at runtime.
-- **Local generation on the Radeon 8060S:** ACE generated a three-minute vocal in 78.30 s. YuE2 took 54.57 s for three minutes **with ABC planning off**. The YuE2 API turns planning on by default.
-- **Runs all four models on one machine without running out of memory:** Keep interactive tools (vision and speech) loaded for instant responses while large music models load on demand in `1–2 s` and unload automatically when idle — dropping GPU memory down to `~450 MiB`.
-- **Zero weights baked in:** Pick the models you want in the Web UI (or `braid.toml`), and Braid streams the quantized weights straight from Hugging Face.
+- **Custom engines for underserved models:** Mainstream text LLMs get vLLM, SGLang, and llama.cpp; specialized vision, speech, music, SFX, and avatar pipelines are usually left on slow PyTorch or fallback runtimes. Braid brings custom HIP kernels, HIP Graphs, and hardware-tuned GEMMs to those models while enforcing strict numerical parity gates against reference outputs.
+- **Tiny ~65.5 MB Docker image:** Typical ROCm PyTorch containers weigh `25+ GB` (and even a minimal ROCm runtime starts over `1 GB`). Braid ships as a `FROM scratch` container with a custom `121 KB` ROCm loader (`mini-comgr`) and zero Python, PyTorch, MIOpen, or LLVM at runtime.
+- **Local generation on the Radeon 8060S:** ACE generated a three-minute vocal in 78.30 s, YuE2 took 54.57 s for three minutes (**with ABC planning off**; the HTTP API turns planning on by default), and DITTO renders talking-head video at `26.19 FPS` neural (`24.01 FPS` end-to-end) — **20.98× faster** than `audio.cpp` HIP with lossless parity.
+- **Runs all six models on one machine without running out of memory:** Keep interactive tools (vision and speech) loaded for instant responses while larger music, SFX, and avatar models load on demand in `1–2 s` and unload automatically when idle — dropping GPU memory down to `~450 MiB`.
+- **Zero weights baked in:** Pick the models you want in the Web UI (or `braid.toml`), and Braid streams the model weights straight from Hugging Face.
 
 ## Supported Models
 
