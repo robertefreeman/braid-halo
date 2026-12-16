@@ -42,11 +42,27 @@ impl JobOutput {
     }
 }
 
+/// Sentinel error a frame callback returns to abort a cancelled render.
+const CANCELLED: &str = "cancelled";
+
+fn mark_cancelled(rec: &Arc<Mutex<DittoJobRecord>>) {
+    let mut j = rec.lock().unwrap_or_else(|e| e.into_inner());
+    j.status = "cancelled".into();
+    j.error = Some(CANCELLED.into());
+    j.finished = true;
+    j.notify.notify_waiters();
+}
+
 #[cfg(feature = "ditto-mp4")]
 const MAX_MP4_JOBS: usize = 8;
+/// Longest audio accepted for an MP4 job (3 minutes).
+#[cfg(feature = "ditto-mp4")]
+const MAX_MP4_AUDIO_SECONDS: usize = 180;
 
 pub struct DittoJobRecord {
     output: JobOutput,
+    /// Set by `DELETE /v1/avatar/jobs/:id`; checked before the GPU slot is used and on every frame.
+    cancel: Arc<AtomicBool>,
     #[cfg(feature = "ditto-mp4")]
     created: Instant,
     #[cfg(feature = "ditto-mp4")]
@@ -421,8 +437,8 @@ pub(crate) async fn create_job(
             if !(1..=2).contains(&wav.channels) || rusty_aac::sf_index_for_rate(wav.sample_rate).is_none() {
                 return Err("MP4 requires a mono or stereo WAV at a standard AAC sample rate".into());
             }
-            if wav.frame_count() > 120 * wav.sample_rate as usize {
-                return Err("MP4 jobs support at most 120 seconds of audio".into());
+            if wav.frame_count() > MAX_MP4_AUDIO_SECONDS * wav.sample_rate as usize {
+                return Err(format!("MP4 jobs support at most {MAX_MP4_AUDIO_SECONDS} seconds of audio"));
             }
             Some(Mp4Audio {
                 sample_rate: wav.sample_rate,
@@ -461,6 +477,7 @@ pub(crate) async fn create_job(
     let jid = Uuid::new_v4().simple().to_string();
     let rec = Arc::new(Mutex::new(DittoJobRecord {
         output,
+        cancel: Arc::new(AtomicBool::new(false)),
         #[cfg(feature = "ditto-mp4")]
         created: Instant::now(),
         #[cfg(feature = "ditto-mp4")]
@@ -505,6 +522,7 @@ pub(crate) async fn create_job(
     }
 
     let st_bg = st.clone();
+    let cancel = rec.lock().unwrap().cancel.clone();
     tokio::spawn(async move {
         let permit = match ticket.wait().await {
             Ok(p) => p,
@@ -517,6 +535,12 @@ pub(crate) async fn create_job(
                 return;
             }
         };
+        // Cancelled while queued: give the slot straight back without loading the model.
+        if cancel.load(Ordering::SeqCst) {
+            drop(permit);
+            mark_cancelled(&rec);
+            return;
+        }
         let guard = match st_bg.manager.acquire(ModelId::Ditto).await {
             Ok(g) => g,
             Err(e) => {
@@ -557,8 +581,10 @@ pub(crate) async fn create_job(
         query.apply(&mut opts);
 
         let worker_rec = rec.clone();
+        let worker_cancel = cancel.clone();
         let worker = tokio::task::spawn_blocking(move || {
             let rec = worker_rec;
+            let cancel = worker_cancel;
             let _guard = guard;
             let _permit = permit;
             let started = Instant::now();
@@ -597,6 +623,9 @@ pub(crate) async fn create_job(
                         false,
                         None::<Arc<dyn Fn(usize, &[u8]) -> Result<(), String> + Send + Sync>>,
                         |_, rgb| {
+                            if cancel.load(Ordering::Relaxed) {
+                                return Err(CANCELLED.into());
+                            }
                             writer.push_rgb24(&rgb)?;
                             rec.lock().unwrap().frames_rendered = writer.frames_pushed();
                             Ok(())
@@ -611,6 +640,9 @@ pub(crate) async fn create_job(
                 true,
                 None::<Arc<dyn Fn(usize, &[u8]) -> Result<(), String> + Send + Sync>>,
                 |fidx, jpeg| {
+                    if cancel.load(Ordering::Relaxed) {
+                        return Err(CANCELLED.into());
+                    }
                     let part = format_mjpeg_part(fidx, &jpeg);
                     let mut j = rec.lock().unwrap();
                     j.frames.push(part);
@@ -640,6 +672,11 @@ pub(crate) async fn create_job(
                     #[cfg(feature = "ditto-mp4")]
                     { j.mp4 = _artifact; }
                     j.status = "done".into();
+                }
+                Err(_) if cancel.load(Ordering::SeqCst) => {
+                    // The motion thread's "channel closed" error can mask the sentinel, so trust the flag.
+                    j.status = "cancelled".into();
+                    j.error = Some(CANCELLED.into());
                 }
                 Err(e) => {
                     j.status = "error".into();
@@ -687,6 +724,26 @@ pub async fn get_job(State(st): State<AppState>, Path(id): Path<String>) -> Resp
         "fps": j.fps,
         "rtf": j.rtf,
         "error": j.error,
+    }))
+    .into_response()
+}
+
+/// `DELETE /v1/avatar/jobs/:id`: cancel a queued or running job. Idempotent; a finished job is left as is.
+/// A queued job releases its GPU slot before the model loads; a running one stops at the next frame.
+pub async fn cancel_job(State(st): State<AppState>, Path(id): Path<String>) -> Response {
+    let rec = match st.ditto.jobs.lock().unwrap().get(&id).cloned() {
+        Some(r) => r,
+        None => return (StatusCode::NOT_FOUND, "job not found").into_response(),
+    };
+    let j = rec.lock().unwrap();
+    if !j.finished {
+        j.cancel.store(true, Ordering::SeqCst);
+    }
+    Json(serde_json::json!({
+        "job_id": j.id,
+        "status": j.status,
+        "cancel_requested": j.cancel.load(Ordering::SeqCst),
+        "finished": j.finished,
     }))
     .into_response()
 }

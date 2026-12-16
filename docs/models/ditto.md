@@ -84,14 +84,18 @@ link the codecs. The MP4 path adds no service, runtime packages or FFmpeg.
 1. `POST /v1/avatar/jobs?output=mp4` with multipart `image` and `audio` (WAV),
    or use `session_id` instead of `image`. `output=mp4` can also be a multipart
    field. Optional query parameter `qp` (0–51, default 23): lower is higher quality.
-2. Poll `GET /v1/avatar/jobs/{id}` until `status` is `done` (or `error`).
+2. Poll `GET /v1/avatar/jobs/{id}` until `status` is `done`, `error` or `cancelled`
+   (`queued` and `running` are in progress).
 3. `GET /v1/avatar/jobs/{id}/mp4` downloads the file as `video/mp4`.
-   A job that is not ready or failed returns `409`; a missing job or an MJPEG
+   A job that is not ready, failed or cancelled returns `409`; a missing job or an MJPEG
    job returns `404`. MP4 requests on builds without the feature return `501`.
+4. `DELETE /v1/avatar/jobs/{id}` cancels a queued or running job (idempotent; a finished job is
+   left unchanged). A queued job gives its GPU slot back before the model loads; a running
+   job stops at the next frame (measured about 0.5 s). The job then reports `status: "cancelled"`.
 
 MP4 contains H.264 at 25 fps (BT.709, 4:2:0) and AAC-LC at the uploaded WAV's
 sample rate and channel count. Use mono or stereo WAV at a standard AAC sample
-rate, up to 120 seconds. Odd output dimensions lose one pixel on the right or
+rate, up to 180 seconds (a 179 s clip rendered in 212 s, RTF 1.19, 13.7 MiB, on `gfx1151`). Odd output dimensions lose one pixel on the right or
 bottom to fit 4:2:0. Jobs do not keep JPEG copies. In-memory MP4 results are
 lost on restart; new submissions evict the oldest completed MP4 job once eight
 MP4 jobs are retained. The H.264 payload is limited to 32 MiB per job.
