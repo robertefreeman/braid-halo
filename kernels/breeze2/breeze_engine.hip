@@ -460,7 +460,7 @@ int halo_breeze_generate(
         auto td0 = std::chrono::steady_clock::now();
         int32_t depth15[15]{};
         uint64_t step_seed = rng();
-        if (engine->dd.run_15steps(engine->bb.d_norm, cur_cb0, cfg_scale, temperature, top_k,
+        if (engine->dd.run_15steps(engine->bb.d_norm, cur_cb0, cfg_scale, temperature, top_k, top_p,
                                    step_seed, batch, depth15, engine->stream) != 0) {
             return -1;
         }

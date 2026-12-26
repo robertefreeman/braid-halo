@@ -303,13 +303,15 @@ __global__ void dd_cfg_sample_kernel(
     const float* __restrict__ d_cfg_scale,
     const float* __restrict__ d_temp,
     const int32_t* __restrict__ d_top_k,
+    const float* __restrict__ d_top_p,
     const uint64_t* __restrict__ d_seed,
     int step,
     int batch,
     int32_t* __restrict__ d_out_tokens,
     int32_t* __restrict__ d_cur_tok,
     float* __restrict__ d_debug_logits) {
-    __shared__ float s_logits[kCodecVocab];
+    __shared__ float s_val[kCodecVocab];
+    __shared__ int s_idx[kCodecVocab];
     __shared__ float s_max_val[8];
     __shared__ int s_max_idx[8];
     const int tid = threadIdx.x;
@@ -318,6 +320,8 @@ __global__ void dd_cfg_sample_kernel(
     const float cfg = *d_cfg_scale;
     const float temp = *d_temp;
     const int top_k = *d_top_k;
+    float top_p = *d_top_p;
+    if (top_p <= 0.0f || top_p > 1.0f) top_p = 1.0f;
 
     float local_max = -INFINITY;
     int local_idx = 0;
@@ -327,7 +331,8 @@ __global__ void dd_cfg_sample_kernel(
             const float u = logits[kVocab + i];
             v = u + cfg * (v - u);
         }
-        s_logits[i] = v;
+        s_val[i] = v;
+        s_idx[i] = i;
         if (d_debug_logits != nullptr) {
             d_debug_logits[static_cast<size_t>(step) * kVocab + i] = v;
         }
@@ -369,61 +374,58 @@ __global__ void dd_cfg_sample_kernel(
         return;
     }
 
-    // Parallel Gumbel-Max top-k sampling:
-    // Find approximate top-k threshold via parallel softmax + Gumbel noise over all 2048 entries
-    // or parallel radix/top-k. For top_k=50, computing exact top-50 via 8-thread-per-lane or
-    // Gumbel-Max over entries within top-k:
-    // Actually, iterative parallel argmax for k=50 takes 50 * 0.5us = 25us? Even faster:
-    // Each of 256 threads holds 8 values -> find threshold via 10 steps of parallel binary search!
-    const float gmax = s_max_val[0];
-    const int k = (top_k > 0 && top_k < kCodecVocab) ? top_k : 50;
-    __shared__ int s_cnt[8];
-    float lo = gmax - 30.0f, hi = gmax;
-    for (int it = 0; it < 12; ++it) {
-        const float mid = 0.5f * (lo + hi);
-        int cnt = 0;
-        for (int i = tid; i < kCodecVocab; i += 256) {
-            if (s_logits[i] >= mid) ++cnt;
+    // Exact bitonic sort (descending) of all 2048 codec logits using shared memory.
+    for (int size = 2; size <= kCodecVocab; size <<= 1) {
+        for (int stride = size >> 1; stride > 0; stride >>= 1) {
+            for (int i = tid; i < kCodecVocab; i += 256) {
+                const int j = i ^ stride;
+                if (j > i) {
+                    const bool desc = ((i & size) == 0);
+                    const float vi = s_val[i], vj = s_val[j];
+                    const int ii = s_idx[i], ij = s_idx[j];
+                    const bool swap = desc ? (vi < vj) : (vi > vj);
+                    if (swap) {
+                        s_val[i] = vj; s_val[j] = vi;
+                        s_idx[i] = ij; s_idx[j] = ii;
+                    }
+                }
+            }
+            __syncthreads();
         }
-        for (int d = 16; d; d >>= 1) cnt += __shfl_xor(cnt, d, 32);
-        if (lane == 0) s_cnt[warp] = cnt;
-        __syncthreads();
-        int total = s_cnt[0] + s_cnt[1] + s_cnt[2] + s_cnt[3] + s_cnt[4] + s_cnt[5] + s_cnt[6] + s_cnt[7];
-        if (total > k) lo = mid; else hi = mid;
-        __syncthreads();
     }
-    const float thresh = lo;
 
-    // Parallel Gumbel-Max over all tokens >= thresh: mathematically IDENTICAL to categorical softmax sampling!
-    const uint64_t base_seed = *d_seed ^ (static_cast<uint64_t>(step + 1) * 0x517cc1b727220a95ULL);
-    float best_g = -INFINITY;
-    int best_i = s_max_idx[0];
+    const int k = (top_k > 0 && top_k < kCodecVocab) ? top_k : kCodecVocab;
+    const float v0 = s_val[0];
     const float inv_t = 1.0f / temp;
-    for (int i = tid; i < kCodecVocab; i += 256) {
-        const float v = s_logits[i];
-        if (v >= thresh) {
-            const uint64_t r = splitmix64(base_seed ^ static_cast<uint64_t>(i));
-            const float u = fmaxf(static_cast<float>(r >> 40) * (1.0f / 16777216.0f), 1e-7f);
-            const float gumbel = -logf(-logf(u));
-            const float score = (v - gmax) * inv_t + gumbel;
-            if (score > best_g) { best_g = score; best_i = i; }
-        }
+    for (int i = tid; i < k; i += 256) {
+        s_val[i] = expf((s_val[i] - v0) * inv_t);
     }
-    for (int d = 16; d; d >>= 1) {
-        const float ov = __shfl_xor(best_g, d, 32);
-        const int oi = __shfl_xor(best_i, d, 32);
-        if (ov > best_g) { best_g = ov; best_i = oi; }
-    }
-    if (lane == 0) { s_max_val[warp] = best_g; s_max_idx[warp] = best_i; }
     __syncthreads();
+
     if (tid == 0) {
-        float fg = s_max_val[0];
-        int fi = s_max_idx[0];
-        for (int w = 1; w < 8; ++w) {
-            if (s_max_val[w] > fg) { fg = s_max_val[w]; fi = s_max_idx[w]; }
+        float sum = 0.0f;
+        for (int i = 0; i < k; ++i) sum += s_val[i];
+        int keep = k;
+        if (top_p < 1.0f) {
+            const float cutoff = sum * top_p;
+            float cum = 0.0f;
+            for (int i = 0; i < k; ++i) {
+                cum += s_val[i];
+                if (cum >= cutoff) { keep = i + 1; break; }
+            }
         }
-        d_out_tokens[step] = fi;
-        *d_cur_tok = fi;
+        float kept_sum = 0.0f;
+        for (int i = 0; i < keep; ++i) kept_sum += s_val[i];
+        const uint64_t r = splitmix64(*d_seed ^ (static_cast<uint64_t>(step + 1) * 0x517cc1b727220a95ULL));
+        const float u = static_cast<float>(r >> 40) * (1.0f / 16777216.0f) * kept_sum;
+        float cum = 0.0f;
+        int chosen = s_idx[keep - 1];
+        for (int i = 0; i < keep; ++i) {
+            cum += s_val[i];
+            if (u <= cum) { chosen = s_idx[i]; break; }
+        }
+        d_out_tokens[step] = chosen;
+        *d_cur_tok = chosen;
     }
 }
 
@@ -467,6 +469,7 @@ struct DepthDecoderState {
     float* d_cfg_scale = nullptr;          // [1]
     float* d_temp = nullptr;               // [1]
     int32_t* d_top_k = nullptr;            // [1]
+    float* d_top_p = nullptr;              // [1]
     uint64_t* d_seed = nullptr;            // [1]
     float* d_debug_logits = nullptr;       // [15, 2051] (optional for parity test)
 
@@ -563,6 +566,7 @@ struct DepthDecoderState {
         d_cfg_scale = static_cast<float*>(alloc(sizeof(float)));
         d_temp = static_cast<float*>(alloc(sizeof(float)));
         d_top_k = static_cast<int32_t*>(alloc(sizeof(int32_t)));
+        d_top_p = static_cast<float*>(alloc(sizeof(float)));
         d_seed = static_cast<uint64_t*>(alloc(sizeof(uint64_t)));
         d_debug_logits = static_cast<float*>(alloc(kNumDecodeSteps * kVocab * sizeof(float)));
 
@@ -639,7 +643,7 @@ struct DepthDecoderState {
             const float* head_w = codebooks_head + static_cast<size_t>(step) * kVocab * kHidden;
             halo_breeze_ops::launch_f32_head_gemv(head_w, d_norm, d_logits, kVocab, kHidden, batch, stream);
             dd_cfg_sample_kernel<<<dim3(1), dim3(256), 0, stream>>>(
-                d_logits, d_cfg_scale, d_temp, d_top_k, d_seed, step, batch,
+                d_logits, d_cfg_scale, d_temp, d_top_k, d_top_p, d_seed, step, batch,
                 d_out_tokens, d_cur_tok, record_debug_logits ? d_debug_logits : nullptr);
         }
     }
@@ -653,6 +657,7 @@ struct DepthDecoderState {
         HALO_HIP_CHECK(hipMemcpyAsync(d_cfg_scale, &one, sizeof(float), hipMemcpyHostToDevice, capture_stream));
         HALO_HIP_CHECK(hipMemcpyAsync(d_temp, &zero, sizeof(float), hipMemcpyHostToDevice, capture_stream));
         HALO_HIP_CHECK(hipMemcpyAsync(d_top_k, &k1, sizeof(int32_t), hipMemcpyHostToDevice, capture_stream));
+        HALO_HIP_CHECK(hipMemcpyAsync(d_top_p, &one, sizeof(float), hipMemcpyHostToDevice, capture_stream));
         HALO_HIP_CHECK(hipMemcpyAsync(d_cur_tok, &tok0, sizeof(int32_t), hipMemcpyHostToDevice, capture_stream));
         HALO_HIP_CHECK(hipMemcpyAsync(d_seed, &seed0, sizeof(uint64_t), hipMemcpyHostToDevice, capture_stream));
         HALO_HIP_CHECK(hipMemsetAsync(d_bb_hidden, 0, 2 * kBackboneHidden * sizeof(hip_bfloat16), capture_stream));
@@ -670,7 +675,7 @@ struct DepthDecoderState {
 
     // Run full 15-step depth decode via single HIP Graph replay.
     int run_15steps(const hip_bfloat16* d_backbone_hidden_src, int32_t cb0_token,
-                    float cfg_scale, float temperature, int32_t top_k, uint64_t seed,
+                    float cfg_scale, float temperature, int32_t top_k, float top_p, uint64_t seed,
                     int batch, int32_t* h_out15, hipStream_t stream) {
         if (ensure_graph(batch) != 0) return -1;
         HALO_HIP_CHECK(hipMemcpyAsync(d_bb_hidden, d_backbone_hidden_src,
@@ -680,6 +685,7 @@ struct DepthDecoderState {
         HALO_HIP_CHECK(hipMemcpyAsync(d_cfg_scale, &cfg_scale, sizeof(float), hipMemcpyHostToDevice, stream));
         HALO_HIP_CHECK(hipMemcpyAsync(d_temp, &temperature, sizeof(float), hipMemcpyHostToDevice, stream));
         HALO_HIP_CHECK(hipMemcpyAsync(d_top_k, &top_k, sizeof(int32_t), hipMemcpyHostToDevice, stream));
+        HALO_HIP_CHECK(hipMemcpyAsync(d_top_p, &top_p, sizeof(float), hipMemcpyHostToDevice, stream));
         HALO_HIP_CHECK(hipMemcpyAsync(d_seed, &seed, sizeof(uint64_t), hipMemcpyHostToDevice, stream));
 
         hipGraphExec_t exec = (batch == 2) ? graph_b2 : graph_b1;
