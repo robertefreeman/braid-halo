@@ -68,6 +68,14 @@ pub struct SpeechBody {
     #[serde(default)]
     pub cfg_scale: Option<f32>,
     #[serde(default)]
+    pub temperature: Option<f32>,
+    #[serde(default)]
+    pub top_k: Option<i32>,
+    #[serde(default)]
+    pub top_p: Option<f32>,
+    #[serde(default)]
+    pub repetition_penalty: Option<f32>,
+    #[serde(default)]
     pub seed: Option<u64>,
     #[serde(default)]
     pub stream: Option<bool>,
@@ -231,13 +239,13 @@ async fn handle_speech(
         instruction,
         saved_voice,
         cfg_scale,
-        temperature: 0.7,
-        top_k: 50,
-        top_p: 0.95,
-        repetition_penalty: 1.0,
+        temperature: body.temperature.unwrap_or(0.9).max(1e-4),
+        top_k: body.top_k.unwrap_or(50),
+        top_p: body.top_p.unwrap_or(1.0).clamp(1e-4, 1.0),
+        repetition_penalty: body.repetition_penalty.unwrap_or(1.1).max(1.0),
         seed: body.seed.unwrap_or(42),
         max_new_tokens: max_frames,
-        chunk_frames: if is_stream { 4 } else { 16 },
+        chunk_frames: if is_stream { 4 } else { 32 },
     };
 
     if is_stream {
