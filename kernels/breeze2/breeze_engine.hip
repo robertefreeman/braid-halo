@@ -24,13 +24,28 @@
 
 namespace {
 
-constexpr int kAudioEosTokenId = 262145;
 constexpr int kBackboneEosId = 2051;     // config.vocab_size = 2051 (index 2051 in lm_head[2052])
 constexpr int kCodebookPadId = 2050;
 constexpr int kNumCodebooks = 16;
 constexpr int kCodebookVocab = 2051;
 constexpr int kBackboneHidden = 2048;
 constexpr int kCodecContextFrames = 25;  // left context for causal chunked codec decode
+
+// Embed the <|audio_eos|> separator frame as 16 codebook-EOS (token 0) entries,
+// matching the reference model (not a text-encoder token embedding).
+__global__ void embed_eos_frame_kernel(
+    const hip_bfloat16* __restrict__ audio_embed,
+    hip_bfloat16* __restrict__ out) {
+    const int c = blockIdx.x * blockDim.x + threadIdx.x;
+    if (c >= kBackboneHidden) return;
+    float sum = 0.0f;
+    #pragma unroll
+    for (int cb = 0; cb < kNumCodebooks; ++cb) {
+        const size_t idx = static_cast<size_t>(cb) * kCodebookVocab * kBackboneHidden + c;
+        sum += static_cast<float>(audio_embed[idx]);
+    }
+    out[c] = hip_bfloat16(sum);
+}
 
 // Embed a sequence of reference audio frames [ref_frames, 16] int16 -> [ref_frames, 2048] BF16
 __global__ void embed_ref_frames_kernel(
@@ -153,7 +168,7 @@ struct HaloBreezeEngine {
     hip_bfloat16* d_prefill_emb = nullptr;  // [2, 1024, 2048]
     hip_bfloat16* d_seg_emb = nullptr;      // [1024, 2048]
     hip_bfloat16* d_ref_emb = nullptr;      // [1024, 2048]
-    hip_bfloat16* d_eos_emb = nullptr;      // [1, 2048] (pre-encoded <|audio_eos|>)
+    hip_bfloat16* d_eos_emb = nullptr;      // [1, 2048] (audio frame of 16 codebook-EOS 0s)
     int16_t* d_ref_codes = nullptr;         // [1024 * 16]
 
     ~HaloBreezeEngine() {
@@ -191,7 +206,7 @@ struct HaloBreezeEngine {
                 hipMemcpyDeviceToDevice, stream));
             offset += ref_frames;
 
-            // Append <|audio_eos|> embedding
+            // Append audio_eos frame embedding (sum of codebook-EOS code 0 embeddings)
             HALO_HIP_CHECK(hipMemcpyAsync(
                 d_dst + static_cast<size_t>(offset) * kBackboneHidden,
                 d_eos_emb,
@@ -245,12 +260,10 @@ HaloBreezeEngine* halo_breeze_load(const char* model_dir) {
         return nullptr;
     }
 
-    // Pre-encode <|audio_eos|> token (id=262145) once at load time
-    int32_t eos_id = kAudioEosTokenId;
-    if (eng->te.encode(&eos_id, 1, eng->d_eos_emb, eng->stream) != 0) {
-        delete eng;
-        return nullptr;
-    }
+    // Pre-encode the audio_eos frame as the sum of the 16 codebook-EOS (token 0)
+    // audio embeddings, matching the reference model and audio.cpp.
+    embed_eos_frame_kernel<<<dim3((kBackboneHidden + 255) / 256), dim3(256), 0, eng->stream>>>(
+        eng->bb.audio_embed, eng->d_eos_emb);
     // Pre-capture HIP Graphs for B=1 and B=2 so first request has zero graph-capture latency
     eng->bb.ensure_graph(1);
     eng->bb.ensure_graph(2);
