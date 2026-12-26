@@ -29,7 +29,7 @@ constexpr int kCodebookPadId = 2050;
 constexpr int kNumCodebooks = 16;
 constexpr int kCodebookVocab = 2051;
 constexpr int kBackboneHidden = 2048;
-constexpr int kCodecContextFrames = 25;  // left context for causal chunked codec decode
+constexpr int kCodecContextFrames = 72;  // >= pre-transformer sliding window (72 frames)
 constexpr int kMaxPromptRows = 1024;
 
 // Embed the <|audio_eos|> separator frame as 16 codebook-EOS (token 0) entries,
