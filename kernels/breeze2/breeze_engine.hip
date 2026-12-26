@@ -30,6 +30,7 @@ constexpr int kNumCodebooks = 16;
 constexpr int kCodebookVocab = 2051;
 constexpr int kBackboneHidden = 2048;
 constexpr int kCodecContextFrames = 25;  // left context for causal chunked codec decode
+constexpr int kMaxPromptRows = 1024;
 
 // Embed the <|audio_eos|> separator frame as 16 codebook-EOS (token 0) entries,
 // matching the reference model (not a text-encoder token embedding).
@@ -167,6 +168,7 @@ struct HaloBreezeEngine {
     // Reusable prefill merge buffers
     hip_bfloat16* d_prefill_emb = nullptr;  // [2, 1024, 2048]
     hip_bfloat16* d_seg_emb = nullptr;      // [1024, 2048]
+    hip_bfloat16* d_neg_emb = nullptr;      // [1024, 2048]
     hip_bfloat16* d_ref_emb = nullptr;      // [1024, 2048]
     hip_bfloat16* d_eos_emb = nullptr;      // [1, 2048] (audio frame of 16 codebook-EOS 0s)
     int16_t* d_ref_codes = nullptr;         // [1024 * 16]
@@ -174,6 +176,7 @@ struct HaloBreezeEngine {
     ~HaloBreezeEngine() {
         if (d_prefill_emb) hipFree(d_prefill_emb);
         if (d_seg_emb) hipFree(d_seg_emb);
+        if (d_neg_emb) hipFree(d_neg_emb);
         if (d_ref_emb) hipFree(d_ref_emb);
         if (d_eos_emb) hipFree(d_eos_emb);
         if (d_ref_codes) hipFree(d_ref_codes);
@@ -188,17 +191,20 @@ struct HaloBreezeEngine {
                             const hip_bfloat16* ref_emb, int ref_frames,
                             hip_bfloat16* d_dst, int& out_len) {
         if (num_segs <= 0 || num_segs > 2) return -1;
+        if (num_segs == 2 && (ref_frames <= 0 || ref_emb == nullptr)) return -1;
         int offset = 0;
         int id_off = 0;
 
         // Segment 0 (ref_text if cloning, else main text)
         int len0 = seg_lens[0];
+        if (len0 <= 0 || offset + len0 > kMaxPromptRows) return -1;
         if (te.encode(text_ids + id_off, len0, d_dst + static_cast<size_t>(offset) * kBackboneHidden, stream) != 0)
             return -1;
         offset += len0;
         id_off += len0;
 
-        if (num_segs == 2 && ref_frames > 0 && ref_emb != nullptr) {
+        if (num_segs == 2) {
+            if (offset + ref_frames + 1 > kMaxPromptRows) return -1;
             HALO_HIP_CHECK(hipMemcpyAsync(
                 d_dst + static_cast<size_t>(offset) * kBackboneHidden,
                 ref_emb,
@@ -215,6 +221,7 @@ struct HaloBreezeEngine {
             offset += 1;
 
             int len1 = seg_lens[1];
+            if (len1 <= 0 || offset + len1 > kMaxPromptRows) return -1;
             if (te.encode(text_ids + id_off, len1, d_dst + static_cast<size_t>(offset) * kBackboneHidden, stream) != 0)
                 return -1;
             offset += len1;
@@ -253,6 +260,7 @@ HaloBreezeEngine* halo_breeze_load(const char* model_dir) {
 
     if (hipMalloc(&eng->d_prefill_emb, static_cast<size_t>(2) * 1024 * kBackboneHidden * sizeof(hip_bfloat16)) != hipSuccess ||
         hipMalloc(&eng->d_seg_emb, static_cast<size_t>(1024) * kBackboneHidden * sizeof(hip_bfloat16)) != hipSuccess ||
+        hipMalloc(&eng->d_neg_emb, static_cast<size_t>(1024) * kBackboneHidden * sizeof(hip_bfloat16)) != hipSuccess ||
         hipMalloc(&eng->d_ref_emb, static_cast<size_t>(1024) * kBackboneHidden * sizeof(hip_bfloat16)) != hipSuccess ||
         hipMalloc(&eng->d_eos_emb, static_cast<size_t>(kBackboneHidden) * sizeof(hip_bfloat16)) != hipSuccess ||
         hipMalloc(&eng->d_ref_codes, static_cast<size_t>(1024) * kNumCodebooks * sizeof(int16_t)) != hipSuccess) {
@@ -339,35 +347,41 @@ int halo_breeze_generate(
         return -1;
     }
     int prefill_len = pos_len;
+    int neg_len = pos_len;
+    int32_t left_pad[2] = {0, 0};
 
     if (use_cfg) {
-        // Build uncond branch into d_prefill_emb[1] temporarily via d_prefill_emb + 1024*H
-        hip_bfloat16* d_uncond_tmp = engine->d_prefill_emb + static_cast<size_t>(1024) * kBackboneHidden;
-        int neg_len = 0;
         if (engine->build_branch_embeds(neg_text_ids, neg_text_seg_lens, neg_num_text_segs,
-                                        d_ref_ptr, ref_frames, d_uncond_tmp, neg_len) != 0) {
+                                        d_ref_ptr, ref_frames, engine->d_neg_emb, neg_len) != 0) {
             return -1;
         }
         prefill_len = std::max(pos_len, neg_len);
-        // Left-pad both branches to prefill_len in d_prefill_emb [2, prefill_len, 2048]
+        if (prefill_len > kMaxPromptRows) return -1;
+        // Left-pad both branches to prefill_len in d_prefill_emb [2, prefill_len, 2048].
+        // Pads are excluded from attention and from RoPE positions via d_left_pad.
         HALO_HIP_CHECK(hipMemsetAsync(engine->d_prefill_emb, 0,
                                       static_cast<size_t>(2) * prefill_len * kBackboneHidden * sizeof(hip_bfloat16),
                                       engine->stream));
-        // Wait: d_uncond_tmp overlapped if prefill_len > 512; for safety copy via host or keep pos_len/neg_len <= 512.
-        // Actually d_seg_emb is separate from d_prefill_emb, and d_uncond_tmp is at offset 1024 (>= 2*512).
-        int pad_pos = prefill_len - pos_len;
-        HALO_HIP_CHECK(hipMemcpyAsync(
-            engine->d_prefill_emb + static_cast<size_t>(pad_pos) * kBackboneHidden,
-            engine->d_seg_emb,
-            static_cast<size_t>(pos_len) * kBackboneHidden * sizeof(hip_bfloat16),
-            hipMemcpyDeviceToDevice, engine->stream));
-        int pad_neg = prefill_len - neg_len;
-        HALO_HIP_CHECK(hipMemcpyAsync(
-            engine->d_prefill_emb + static_cast<size_t>(prefill_len + pad_neg) * kBackboneHidden,
-            d_uncond_tmp,
-            static_cast<size_t>(neg_len) * kBackboneHidden * sizeof(hip_bfloat16),
-            hipMemcpyDeviceToDevice, engine->stream));
+        const int pad_pos = prefill_len - pos_len;
+        const int pad_neg = prefill_len - neg_len;
+        left_pad[0] = pad_pos;
+        left_pad[1] = pad_neg;
+        if (pos_len > 0) {
+            HALO_HIP_CHECK(hipMemcpyAsync(
+                engine->d_prefill_emb + static_cast<size_t>(pad_pos) * kBackboneHidden,
+                engine->d_seg_emb,
+                static_cast<size_t>(pos_len) * kBackboneHidden * sizeof(hip_bfloat16),
+                hipMemcpyDeviceToDevice, engine->stream));
+        }
+        if (neg_len > 0) {
+            HALO_HIP_CHECK(hipMemcpyAsync(
+                engine->d_prefill_emb + static_cast<size_t>(prefill_len + pad_neg) * kBackboneHidden,
+                engine->d_neg_emb,
+                static_cast<size_t>(neg_len) * kBackboneHidden * sizeof(hip_bfloat16),
+                hipMemcpyDeviceToDevice, engine->stream));
+        }
     } else {
+        if (pos_len > kMaxPromptRows) return -1;
         HALO_HIP_CHECK(hipMemcpyAsync(
             engine->d_prefill_emb, engine->d_seg_emb,
             static_cast<size_t>(pos_len) * kBackboneHidden * sizeof(hip_bfloat16),
@@ -378,7 +392,8 @@ int halo_breeze_generate(
 
     // 2. Backbone prefill
     auto t_pf = std::chrono::steady_clock::now();
-    if (engine->bb.prefill(engine->d_prefill_emb, prefill_len, batch, engine->stream) != 0) return -1;
+    if (engine->bb.prefill(engine->d_prefill_emb, prefill_len, batch, use_cfg ? left_pad : nullptr,
+                           engine->stream) != 0) return -1;
     float h_logits[2 * 2052];
     HALO_HIP_CHECK(hipMemcpyAsync(h_logits, engine->bb.d_logits,
                                   static_cast<size_t>(batch) * 2052 * sizeof(float),
@@ -474,7 +489,9 @@ int halo_breeze_generate(
 
         // Next backbone decode step (HIP Graph)
         auto tb0 = std::chrono::steady_clock::now();
-        if (engine->bb.decode_step(frame, prefill_len + step, batch, engine->stream) != 0) return -1;
+        const int pos_cond = pos_len + step;
+        const int pos_uncond = use_cfg ? (neg_len + step) : pos_cond;
+        if (engine->bb.decode_step(frame, pos_cond, pos_uncond, batch, engine->stream) != 0) return -1;
         HALO_HIP_CHECK(hipMemcpyAsync(h_logits, engine->bb.d_logits,
                                       static_cast<size_t>(batch) * 2052 * sizeof(float),
                                       hipMemcpyDeviceToHost, engine->stream));

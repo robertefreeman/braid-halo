@@ -85,17 +85,20 @@ __global__ void bb_prefill_qkv_rope_kernel(
     hip_bfloat16* __restrict__ q_out,
     hip_bfloat16* __restrict__ k_cache,
     hip_bfloat16* __restrict__ v_cache,
+    const int32_t* __restrict__ left_pad,
     int seq_len, int batch) {
     const int s = blockIdx.x;
     const int head_idx = blockIdx.y;  // 0..15=Q, 16..23=K, 24..31=V
     const int b = blockIdx.z;
     const int c = threadIdx.x;        // 0..127
-    if (s >= seq_len || b >= batch || c >= kHeadDim) return;
+    const int pad = left_pad ? left_pad[b] : 0;
+    if (s >= seq_len || b >= batch || c >= kHeadDim || s < pad) return;
+    const int real_s = s - pad;
 
     const hip_bfloat16* row = qkv + (static_cast<size_t>(b) * seq_len + s) * kQKVDim;
     if (head_idx >= kQHeads + kKVHeads) {
         const int vh = head_idx - (kQHeads + kKVHeads);
-        v_cache[((static_cast<size_t>(b) * kMaxSeq + s) * kKVHeads + vh) * kHeadDim + c] =
+        v_cache[((static_cast<size_t>(b) * kMaxSeq + real_s) * kKVHeads + vh) * kHeadDim + c] =
             row[kQDim + kKVDim + vh * kHeadDim + c];
         return;
     }
@@ -122,7 +125,7 @@ __global__ void bb_prefill_qkv_rope_kernel(
     const int half = kHeadDim / 2;
     const int pair = (c < half) ? c : (c - half);
     const float inv_freq = powf(kRopeTheta, -static_cast<float>(2 * pair) / static_cast<float>(kHeadDim));
-    const float angle = static_cast<float>(s) * inv_freq;
+    const float angle = static_cast<float>(real_s) * inv_freq;
     const float cs = cosf(angle), sn = sinf(angle);
     const float a = vals[pair], b_val = vals[pair + half];
     const float rot = (c < half) ? (a * cs - b_val * sn) : (b_val * cs + a * sn);
@@ -130,7 +133,7 @@ __global__ void bb_prefill_qkv_rope_kernel(
     if (is_q) {
         q_out[((static_cast<size_t>(b) * seq_len + s) * kQHeads + h) * kHeadDim + c] = hip_bfloat16(rot);
     } else {
-        k_cache[((static_cast<size_t>(b) * kMaxSeq + s) * kKVHeads + h) * kHeadDim + c] = hip_bfloat16(rot);
+        k_cache[((static_cast<size_t>(b) * kMaxSeq + real_s) * kKVHeads + h) * kHeadDim + c] = hip_bfloat16(rot);
     }
 }
 
@@ -141,12 +144,15 @@ __global__ void bb_prefill_attn_kernel(
     const hip_bfloat16* __restrict__ k_cache,
     const hip_bfloat16* __restrict__ v_cache,
     hip_bfloat16* __restrict__ out,
+    const int32_t* __restrict__ left_pad,
     int seq_len, int batch) {
     const int qi = blockIdx.x;
     const int h = blockIdx.y;
     const int b = blockIdx.z;
     const int d = threadIdx.x;
-    if (qi >= seq_len || h >= kQHeads || b >= batch || d >= kHeadDim) return;
+    const int pad = left_pad ? left_pad[b] : 0;
+    if (qi >= seq_len || h >= kQHeads || b >= batch || d >= kHeadDim || qi < pad) return;
+    const int real_qi = qi - pad;
 
     const int kvh = h >> 1;  // 16Q / 8KV = 2 groups
     const float qv = bf16f(q[((static_cast<size_t>(b) * seq_len + qi) * kQHeads + h) * kHeadDim + d]);
@@ -156,7 +162,7 @@ __global__ void bb_prefill_attn_kernel(
     float l_prev = 0.0f;
     float acc = 0.0f;
 
-    for (int ki = 0; ki <= qi; ++ki) {
+    for (int ki = 0; ki <= real_qi; ++ki) {
         const size_t kv_idx = ((static_cast<size_t>(b) * kMaxSeq + ki) * kKVHeads + kvh) * kHeadDim + d;
         const float kv = bf16f(k_cache[kv_idx]);
         s_dot[d] = qv * kv;
@@ -191,7 +197,7 @@ __global__ void bb_decode_qkv_rope_kernel(
     const int head_idx = blockIdx.x;  // 0..15=Q, 16..23=K, 24..31=V
     const int b = blockIdx.y;
     const int c = threadIdx.x;
-    const int pos = *d_pos;
+    const int pos = d_pos[b];
 
     const hip_bfloat16* row = qkv + static_cast<size_t>(b) * kQKVDim;
     if (head_idx >= kQHeads + kKVHeads) {
@@ -249,7 +255,7 @@ __global__ void bb_decode_attn_kernel(
     const int tid = threadIdx.x;
     const int lane = tid & 31;
     const int warp = tid >> 5;  // 0..7
-    const int end_pos = *d_pos;
+    const int end_pos = d_pos[b];
     const int kvh = h >> 1;
 
     // Each thread loads 4 elements of q[128] (32 lanes * 4 = 128!)
@@ -399,7 +405,8 @@ struct BackboneState {
     hip_bfloat16* v_cache[kLayers]{};
 
     // Decode buffers (fixed addresses for HIP Graph capture!)
-    int32_t* d_pos = nullptr;           // [1]
+    int32_t* d_pos = nullptr;           // [2] per-branch KV position
+    int32_t* d_left_pad = nullptr;      // [2] per-branch prefill left padding
     int32_t* d_frame = nullptr;         // [16]
     hip_bfloat16* d_h = nullptr;        // [2 * kMaxSeq, kHidden]
     hip_bfloat16* d_norm = nullptr;     // [2 * kMaxSeq, kHidden]
@@ -483,7 +490,8 @@ struct BackboneState {
             v_cache[i] = static_cast<hip_bfloat16*>(alloc(kv_layer_bytes));
             if (!k_cache[i] || !v_cache[i]) return false;
         }
-        d_pos = static_cast<int32_t*>(alloc(sizeof(int32_t)));
+        d_pos = static_cast<int32_t*>(alloc(2 * sizeof(int32_t)));
+        d_left_pad = static_cast<int32_t*>(alloc(2 * sizeof(int32_t)));
         d_frame = static_cast<int32_t*>(alloc(kNumCodebooks * sizeof(int32_t)));
         // Prefill scratch up to S=1024, B=2
         constexpr int kPrefillMax = 1024;
@@ -498,7 +506,7 @@ struct BackboneState {
         d_deq = static_cast<hip_bfloat16*>(alloc(static_cast<size_t>(2 * kFfn) * kHidden * sizeof(hip_bfloat16)));
         d_logits = static_cast<float*>(alloc(2 * kLmVocab * sizeof(float)));
         lt_ws = alloc(lt_ws_bytes);
-        if (!d_pos || !d_h || !d_deq || !d_logits || !lt_ws) return false;
+        if (!d_pos || !d_left_pad || !d_h || !d_deq || !d_logits || !lt_ws) return false;
         if (hipblasLtCreate(&lt) != HIPBLAS_STATUS_SUCCESS) return false;
         if (hipStreamCreateWithFlags(&capture_stream, hipStreamNonBlocking) != hipSuccess) return false;
         return true;
@@ -539,8 +547,16 @@ struct BackboneState {
 
     // Prefill [batch, seq_len, 2048] BF16 -> fills KV cache, writes last hidden to d_norm[0..batch*2048)
     // and logits to d_logits[0..batch*2052).
-    int prefill(const hip_bfloat16* d_inputs_embeds, int seq_len, int batch, hipStream_t stream) {
+    // left_pad_host[b] is the number of leading padded embedding rows for branch b; pads are
+    // excluded from attention and real tokens receive positions 0..seq_len-left_pad[b]-1.
+    int prefill(const hip_bfloat16* d_inputs_embeds, int seq_len, int batch,
+                const int32_t* left_pad_host, hipStream_t stream) {
         const int total_rows = batch * seq_len;
+        int32_t pads[2] = {0, 0};
+        if (left_pad_host) {
+            for (int b = 0; b < batch; ++b) pads[b] = left_pad_host[b];
+        }
+        HALO_HIP_CHECK(hipMemcpyAsync(d_left_pad, pads, batch * sizeof(int32_t), hipMemcpyHostToDevice, stream));
         HALO_HIP_CHECK(hipMemcpyAsync(d_h, d_inputs_embeds, static_cast<size_t>(total_rows) * kHidden * sizeof(hip_bfloat16),
                                       hipMemcpyDeviceToDevice, stream));
         for (int i = 0; i < kLayers; ++i) {
@@ -548,9 +564,9 @@ struct BackboneState {
             halo_breeze_ops::launch_rmsnorm(d_h, L.input_norm, d_norm, total_rows, kHidden, kRmsEps, stream);
             if (run_linear_prefill(L.qkv, d_norm, d_qkv, total_rows, stream) != 0) return -1;
             bb_prefill_qkv_rope_kernel<<<dim3(seq_len, kQHeads + 2 * kKVHeads, batch), dim3(kHeadDim), 0, stream>>>(
-                d_qkv, L.q_norm, L.k_norm, d_q, k_cache[i], v_cache[i], seq_len, batch);
+                d_qkv, L.q_norm, L.k_norm, d_q, k_cache[i], v_cache[i], d_left_pad, seq_len, batch);
             bb_prefill_attn_kernel<<<dim3(seq_len, kQHeads, batch), dim3(kHeadDim), 0, stream>>>(
-                d_q, k_cache[i], v_cache[i], d_attn, seq_len, batch);
+                d_q, k_cache[i], v_cache[i], d_attn, d_left_pad, seq_len, batch);
             if (run_linear_prefill(L.o_proj, d_attn, d_tmp, total_rows, stream) != 0) return -1;
             halo_breeze_ops::launch_add_residual(d_h, d_tmp, static_cast<size_t>(total_rows) * kHidden, stream);
 
@@ -597,8 +613,8 @@ struct BackboneState {
         hipGraphExec_t& target = (batch == 2) ? graph_b2 : graph_b1;
         if (target != nullptr) return 0;
         // 1 eager warmup + capture on private capture_stream
-        int32_t zero = 0;
-        HALO_HIP_CHECK(hipMemcpyAsync(d_pos, &zero, sizeof(int32_t), hipMemcpyHostToDevice, capture_stream));
+        int32_t zero_pos[2] = {0, 0};
+        HALO_HIP_CHECK(hipMemcpyAsync(d_pos, zero_pos, sizeof(zero_pos), hipMemcpyHostToDevice, capture_stream));
         HALO_HIP_CHECK(hipMemsetAsync(d_frame, 0, kNumCodebooks * sizeof(int32_t), capture_stream));
         record_decode_body(batch, capture_stream);
         HALO_HIP_CHECK(hipStreamSynchronize(capture_stream));
@@ -612,10 +628,11 @@ struct BackboneState {
         return 0;
     }
 
-    // Decode one frame at position `pos` (using HIP Graph). Outputs: d_norm[batch, 2048] & d_logits[batch, 2052].
-    int decode_step(const int32_t* h_frame16, int pos, int batch, hipStream_t stream) {
+    // Decode one frame at per-branch KV positions `pos0` (cond) and `pos1` (uncond, batch=2).
+    int decode_step(const int32_t* h_frame16, int pos0, int pos1, int batch, hipStream_t stream) {
         if (ensure_graph(batch) != 0) return -1;
-        HALO_HIP_CHECK(hipMemcpyAsync(d_pos, &pos, sizeof(int32_t), hipMemcpyHostToDevice, stream));
+        int32_t pos[2] = {pos0, pos1};
+        HALO_HIP_CHECK(hipMemcpyAsync(d_pos, pos, batch * sizeof(int32_t), hipMemcpyHostToDevice, stream));
         HALO_HIP_CHECK(hipMemcpyAsync(d_frame, h_frame16, kNumCodebooks * sizeof(int32_t), hipMemcpyHostToDevice, stream));
         hipGraphExec_t exec = (batch == 2) ? graph_b2 : graph_b1;
         HALO_HIP_CHECK(hipGraphLaunch(exec, stream));
