@@ -173,6 +173,7 @@ __global__ void gdn_recurrent_kernel(
         __syncthreads();
     }
     const float q_inv = rsqrtf(norm_sum[0] + kRmsEps) * rsqrtf(128.0f);
+    __syncthreads();  // All waves must read the Q sum before reusing it for K.
     norm_sum[col] = k_values[col] * k_values[col];
     __syncthreads();
     for (int stride = 64; stride; stride >>= 1) {

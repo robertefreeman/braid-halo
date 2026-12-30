@@ -95,6 +95,14 @@ struct SynthParams {
     chunk_frames: i32,
 }
 
+/// Stage timings of one non-streaming synthesis, for the `x-braid-timings` response header.
+fn stage_timings(m: &HaloBreezeMetrics) -> String {
+    format!(
+        "text_enc_ms={:.2};prefill_ms={:.2};backbone_ms={:.2};depth_ms={:.2};codec_ms={:.2};ttfa_ms={:.2};total_ms={:.2};frames={}",
+        m.text_enc_ms, m.prefill_ms, m.backbone_ms, m.depth_ms, m.codec_ms, m.ttfa_ms, m.total_ms, m.num_frames
+    )
+}
+
 fn tokenize_segments(
     b: &LoadedBreeze,
     params: &SynthParams,
@@ -362,9 +370,12 @@ async fn handle_speech(
     .and_then(|r| r);
 
     match res {
-        Ok((wav, _metrics)) => (
+        Ok((wav, m)) => (
             StatusCode::OK,
-            [(header::CONTENT_TYPE, "audio/wav")],
+            [
+                (header::CONTENT_TYPE, "audio/wav".to_string()),
+                (header::HeaderName::from_static("x-braid-timings"), stage_timings(&m)),
+            ],
             wav,
         )
             .into_response(),
