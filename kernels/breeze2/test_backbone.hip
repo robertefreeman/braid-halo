@@ -54,7 +54,7 @@ int main(int argc, char** argv) {
     bb.ensure_graph(2);
 
     auto t0 = std::chrono::steady_clock::now();
-    if (bb.prefill(d_in, seq_len, 1, stream) != 0) return 1;
+    if (bb.prefill(d_in, seq_len, 1, nullptr, stream) != 0) return 1;
     HALO_HIP_CHECK(hipStreamSynchronize(stream));
     double prefill_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
 
@@ -62,19 +62,19 @@ int main(int argc, char** argv) {
     HALO_HIP_CHECK(hipMemcpy(got_plogits.data(), bb.d_logits, 2052 * sizeof(float), hipMemcpyDeviceToHost));
 
     // Step 0 decode
-    if (bb.decode_step(frame0.data(), seq_len, 1, stream) != 0) return 1;
+    if (bb.decode_step(frame0.data(), seq_len, seq_len, 1, stream) != 0) return 1;
     HALO_HIP_CHECK(hipStreamSynchronize(stream));
     std::vector<float> got_slogits(2052);
     HALO_HIP_CHECK(hipMemcpy(got_slogits.data(), bb.d_logits, 2052 * sizeof(float), hipMemcpyDeviceToHost));
 
     // Benchmark 50 B=1 and 50 B=2 HIP-Graph decode steps
     auto td1 = std::chrono::steady_clock::now();
-    for (int s = 0; s < 50; ++s) bb.decode_step(frame0.data(), seq_len + s, 1, stream);
+    for (int s = 0; s < 50; ++s) bb.decode_step(frame0.data(), seq_len + s, seq_len + s, 1, stream);
     HALO_HIP_CHECK(hipStreamSynchronize(stream));
     double b1_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - td1).count() / 50.0;
 
     auto td2 = std::chrono::steady_clock::now();
-    for (int s = 0; s < 50; ++s) bb.decode_step(frame0.data(), seq_len + s, 2, stream);
+    for (int s = 0; s < 50; ++s) bb.decode_step(frame0.data(), seq_len + s, seq_len + s, 2, stream);
     HALO_HIP_CHECK(hipStreamSynchronize(stream));
     double b2_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - td2).count() / 50.0;
 

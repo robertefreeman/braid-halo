@@ -13,7 +13,7 @@
 //
 // All 1D convolutions run MIOpen-free via hipBLASLt FP16 GEMM (im2col / col2im) with
 // FP32 accumulation, norms, biases, and SnakeBeta. Supports both full-sequence and
-// streaming chunked decode with left-context overlap (exact causal equivalence).
+// streaming chunked decode with left-context overlap (approximate: the 8 stacked windows reach further than the context).
 
 #include "safetensors_io.h"
 

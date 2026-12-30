@@ -397,6 +397,7 @@ __global__ void dd_cfg_sample_kernel(
     const int k = (top_k > 0 && top_k < kCodecVocab) ? top_k : kCodecVocab;
     const float v0 = s_val[0];
     const float inv_t = 1.0f / temp;
+    __syncthreads();  // every thread must read v0 before s_val[0] is overwritten
     for (int i = tid; i < k; i += 256) {
         s_val[i] = expf((s_val[i] - v0) * inv_t);
     }

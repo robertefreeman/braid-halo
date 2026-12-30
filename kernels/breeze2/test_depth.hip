@@ -56,7 +56,7 @@ int main(int argc, char** argv) {
     HALO_HIP_CHECK(hipStreamCreate(&stream));
 
     int32_t got_toks[15]{};
-    dd.run_15steps(d_bb_in, cb0, 1.0f, 0.0f, 1, 42, 1, got_toks, stream);
+    dd.run_15steps(d_bb_in, cb0, 1.0f, 0.0f, 1, 1.0f, 42, 1, got_toks, stream);
     HALO_HIP_CHECK(hipStreamSynchronize(stream));
 
     std::vector<float> got_logits(15 * 2051);
@@ -76,7 +76,7 @@ int main(int argc, char** argv) {
     // Benchmark 30 frames (B=1 and B=2 CFG) + profile 1 single step breakdown
     auto t1 = std::chrono::steady_clock::now();
     for (int r = 0; r < 30; ++r) {
-        dd.run_15steps(d_bb_in, cb0, 1.0f, 0.9f, 50, 42 + r, 1, got_toks, stream);
+        dd.run_15steps(d_bb_in, cb0, 1.0f, 0.9f, 50, 1.0f, 42 + r, 1, got_toks, stream);
     }
     HALO_HIP_CHECK(hipStreamSynchronize(stream));
     double b1_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t1).count() / 30.0;
@@ -94,7 +94,7 @@ int main(int argc, char** argv) {
 
     auto t2 = std::chrono::steady_clock::now();
     for (int r = 0; r < 30; ++r) {
-        dd.run_15steps(d_bb_in, cb0, 3.0f, 0.9f, 50, 42 + r, 2, got_toks, stream);
+        dd.run_15steps(d_bb_in, cb0, 3.0f, 0.9f, 50, 1.0f, 42 + r, 2, got_toks, stream);
     }
     HALO_HIP_CHECK(hipStreamSynchronize(stream));
     double b2_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t2).count() / 30.0;

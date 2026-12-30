@@ -95,7 +95,7 @@ struct SynthParams {
     chunk_frames: i32,
 }
 
-fn build_segments(
+fn tokenize_segments(
     b: &LoadedBreeze,
     params: &SynthParams,
 ) -> Result<(Vec<i32>, Vec<i32>, Option<Vec<i32>>, Option<Vec<i32>>), String> {
@@ -142,6 +142,26 @@ fn build_segments(
             Ok((main_seg, pos_lens, None, None))
         }
     }
+}
+
+/// Longest conditional prompt (text tokens + reference audio frames) the engine can hold.
+const MAX_PROMPT_ROWS: usize = 1024;
+const PROMPT_TOO_LONG: &str = "prompt too long";
+
+fn build_segments(
+    b: &LoadedBreeze,
+    params: &SynthParams,
+) -> Result<(Vec<i32>, Vec<i32>, Option<Vec<i32>>, Option<Vec<i32>>), String> {
+    let segments = tokenize_segments(b, params)?;
+    // +1 for the audio_eos separator that follows the reference frames.
+    let ref_rows = params.saved_voice.as_ref().map_or(0, |sv| sv.frames as usize + 1);
+    let rows = segments.0.len() + ref_rows;
+    if rows > MAX_PROMPT_ROWS {
+        return Err(format!(
+            "{PROMPT_TOO_LONG}: {rows} rows, limit {MAX_PROMPT_ROWS}; shorten the text or instruction"
+        ));
+    }
+    Ok(segments)
 }
 
 pub async fn list_voices(State(st): State<AppState>) -> Json<Value> {
@@ -239,7 +259,7 @@ async fn handle_speech(
         instruction,
         saved_voice,
         cfg_scale,
-        temperature: body.temperature.unwrap_or(0.9).max(1e-4),
+        temperature: body.temperature.unwrap_or(0.9).max(0.0),
         top_k: body.top_k.unwrap_or(50),
         top_p: body.top_p.unwrap_or(1.0).clamp(1e-4, 1.0),
         repetition_penalty: body.repetition_penalty.unwrap_or(1.1).max(1.0),
@@ -254,8 +274,13 @@ async fn handle_speech(
             let _permit = permit;
             let _guard = guard;
             let mut b = breeze_arc.lock().unwrap();
-            let Ok((pos_ids, pos_lens, neg_ids, neg_lens)) = build_segments(&b, &params) else {
-                return;
+            let (pos_ids, pos_lens, neg_ids, neg_lens) = match build_segments(&b, &params) {
+                Ok(segments) => segments,
+                Err(e) => {
+                    // Fail the body rather than return an empty 200.
+                    let _ = tx.blocking_send(Err(std::io::Error::other(e)));
+                    return;
+                }
             };
             let (ref_codes, ref_frames) = match &params.saved_voice {
                 Some(sv) => (Some(sv.codes.as_slice()), sv.frames),
@@ -344,7 +369,11 @@ async fn handle_speech(
         )
             .into_response(),
         Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
+            if e.starts_with(PROMPT_TOO_LONG) {
+                StatusCode::BAD_REQUEST
+            } else {
+                StatusCode::INTERNAL_SERVER_ERROR
+            },
             Json(json!({ "detail": e })),
         )
             .into_response(),

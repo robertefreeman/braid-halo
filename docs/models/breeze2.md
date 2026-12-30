@@ -27,6 +27,23 @@ The `breeze2` engine in `braid-halo` (`kernels/breeze2/` → `libhalo_breeze.a`,
 
 ---
 
+## Request Parameters and Limits
+
+| Field | Default | Notes |
+|---|---:|---|
+| `temperature` | `0.9` | `0` is greedy |
+| `top_k` | `50` | `0` disables |
+| `top_p` | `1.0` | |
+| `repetition_penalty` | `1.1` | First codebook only; values below `1.0` are raised to `1.0` |
+
+Sampling defaults follow the official `breezeblue-ai/breeze-tts` runtime.
+
+A prompt may use at most 1024 rows (text tokens plus reference audio frames). `/v1/audio/speech` returns `400` beyond that; the streaming endpoint aborts the body.
+
+Chunked vocoder decode keeps 144 frames of left context (72 when streaming). This is an approximation of a full decode: about 50 dB SNR at 144 frames and 28 dB at 72, measured on two distinct saved voices.
+
+---
+
 ## Key Kernel & Runtime Optimizations
 
 ### 1. Memory-Bandwidth-Optimal `U4A16 g=32` & `W8A16` GEMV Kernels (`breeze_ops.hip`)

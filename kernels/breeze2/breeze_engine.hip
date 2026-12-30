@@ -29,7 +29,11 @@ constexpr int kCodebookPadId = 2050;
 constexpr int kNumCodebooks = 16;
 constexpr int kCodebookVocab = 2051;
 constexpr int kBackboneHidden = 2048;
-constexpr int kCodecContextFrames = 72;  // >= pre-transformer sliding window (72 frames)
+// Left context for chunked codec decode. The pre-transformer stacks 8 layers, each with a
+// 72-frame window, so one window is not enough to match a full decode: measured on two
+// distinct voices, 72 frames gives ~28 dB SNR and 144 gives ~50 dB. Streaming keeps 72 for speed.
+constexpr int kCodecContextFrames = 144;
+constexpr int kCodecContextStreamFrames = 72;
 constexpr int kMaxPromptRows = 1024;
 
 // Embed the <|audio_eos|> separator frame as 16 codebook-EOS (token 0) entries,
@@ -318,6 +322,7 @@ int halo_breeze_generate(
     if (!engine || !pos_text_ids || !pos_text_seg_lens || pos_num_text_segs <= 0) return -1;
     if (max_new_tokens <= 0 || max_new_tokens > 1500) max_new_tokens = 750;
     if (chunk_frames <= 0) chunk_frames = 8;
+    const int codec_context = chunk_frames >= 16 ? kCodecContextFrames : kCodecContextStreamFrames;
 
     auto t_start = std::chrono::steady_clock::now();
     auto ms_since = [](auto t0) {
@@ -424,7 +429,7 @@ int halo_breeze_generate(
             return 0;
         }
         auto tc0 = std::chrono::steady_clock::now();
-        const int ctx = std::min(decoded_frames, kCodecContextFrames);
+        const int ctx = std::min(decoded_frames, codec_context);
         const int start_f = decoded_frames - ctx;
         const int run_f = ctx + new_f;
         pcm_f32.resize(static_cast<size_t>(run_f) * 1920);
