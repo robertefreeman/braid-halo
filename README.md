@@ -4,7 +4,7 @@
 
 Rather than settling for generic PyTorch or unoptimized runtimes, the goal of this project is to target **AMD Strix Halo** (`Ryzen AI MAX+ 395` / `Radeon 8060S`, `gfx1151`) directly with hand-tuned custom GPU kernels, architecture-aware memory layouts, and zero Python/PyTorch/MIOpen overhead—**maximizing throughput without degrading output quality**.
 
-Today, Braid serves six local models — **image segmentation**, **text-to-speech & voice design**, **two music generators**, **sound effects**, and **talking-head avatar video** — behind a single lightweight web dashboard and unified API (`:8000`).
+Today, Braid serves seven local models — **image segmentation**, **text-to-speech & voice design**, **two music generators**, **sound effects**, **talking-head avatar video**, and a **looped hybrid LLM** — behind a single lightweight web dashboard and unified API (`:8000`).
 
 ### Why Braid?
 - **Custom engines for underserved models:** Mainstream text LLMs get vLLM, SGLang, and llama.cpp; specialized vision, speech, music, SFX, and avatar pipelines are usually left on slow PyTorch or fallback runtimes. Braid brings custom HIP kernels, HIP Graphs, and hardware-tuned GEMMs to those models while enforcing strict numerical parity gates against reference outputs.
@@ -23,6 +23,7 @@ Today, Braid serves six local models — **image segmentation**, **text-to-speec
 | **`yue2`** | **Braid YuE2-3B** (Vocal & Instrumental Music) | `U4A16` AR + `BF16` NAR (`AB3`, 9 NFE + WMMA FA-2) | `W8A16` AR + `16` steps | `5.86 GiB` |
 | **`sfx`** | **Braid Stable Audio 3 Small-SFX** (Sound Effects) | `FP16` T5Gemma + `0.5B` DiT (8-step) + `FP16` SAME-S | `FP16` (same) | `1.35 GiB` |
 | **`ditto`** | **Braid DITTO Talking-Head** (Avatar Video) | Lossless `FP16` HuBERT + 50-step LMDM + LivePortrait 3D Warp/SPADE (GTT-first) | `FP16` (same) | `1.65 GiB` |
+| **`dory2`** | **Braid Dory 2.0 4B** (Looped Hybrid LLM) | Hybrid `NVFP4_G16` + `Q6A16_G32` (near-lossless) + `BF16` host-mmap embed (`1–4` loops) | `W8A16` + `BF16` | `3.99 GiB` *(32K ctx)* |
 
 ## Benchmarks on Strix Halo
 
@@ -46,6 +47,7 @@ See [all benchmarks](docs/BENCHMARKS.md) for test conditions, High-Precision res
 - **[YuE2-3B (`docs/models/yue2.md`)](docs/models/yue2.md)** — `U4A16` AR MoT with 2Q-per-KV Split-K GQA & fused HIP Graph epilogues, single-chunk AR KV reuse, native RDNA 3.5 BF16 WMMA FlashAttention-2 + 9-NFE AB3 NAR solver, cached-plan Oobleck 1D VAE
 - **[Stable Audio 3 Small-SFX (`docs/models/sfx.md`)](docs/models/sfx.md)** — `FP16` T5Gemma + 0.5B DiT (8-step ping-pong) + `FP16` SAME-S decoder (`44.1 kHz` stereo up to 20 s)
 - **[DITTO Talking-Head (`docs/models/ditto.md`)](docs/models/ditto.md)** — Lossless `FP16` HuBERT (`B=8`) + 50-step LMDM + LivePortrait Winograd 2D/3D & Wave32 FFT 7×7×7 mask, non-atomic fused InstanceNorm, GTT-first 126 MiB scratch, Motion↔Render overlap, GPU paste-back with async double-buffered D2H (**20.98×** faster than `audio.cpp` HIP)
+- **[Dory 2.0 4B (`docs/models/dory2.md`)](docs/models/dory2.md)** — Looped hybrid Gated DeltaProduct (`m=3` Householder) + NoPE GQA (`24Q/8KV`) + `relu²` MLP, near-lossless `NVFP4_G16 + Q6A16_G32`, RDNA 3.5 `v_dot2_f32_bf16` + heterogeneous fused GEMV, Host LRU Prefix Cache, and PLD/hybrid speculative decoding (**`81.9 / 59.1 / 36.9 tok/s`** plain at `L=1/2/4`, up to **`126 / 86 / 62 tok/s`** on structured JSON)
 
 ## Key Features
 
@@ -75,6 +77,7 @@ To pre-configure headlessly, copy `braid.example.toml` to `./data/braid.toml` be
 - **ACE & YuE2 Music:** `POST /v1/music/generations` (`"model": "ace" | "yue2"`), `GET /v1/jobs/{id}`, `GET /v1/jobs/{id}/audio`
 - **Stable Audio 3 Small-SFX:** `POST /v1/audio/sound-effects`, `GET /v1/jobs/{id}`, `GET /v1/jobs/{id}/audio`
 - **DITTO Talking-Head Avatar:** `POST|GET /v1/avatar/sessions`, `DELETE /v1/avatar/sessions/{id}`, `POST /v1/avatar/sessions/{id}/render` (MJPEG), `GET /v1/avatar/sessions/{id}/stream` (WebSocket PCM16LE → JPEG), `POST /v1/avatar/jobs`, `GET|DELETE /v1/avatar/jobs/{id}` (DELETE cancels), `GET /v1/avatar/jobs/{id}/stream`. Optional [MP4 output](docs/models/ditto.md#optional-mp4-output) accepts a portrait and WAV and returns a downloadable H.264/AAC file.
+- **Dory 2.0 4B LLM (OpenAI-compatible):** `POST /v1/chat/completions` (streaming SSE & non-streaming, `<think>` reasoning, `<tool_call>` parsing, per-request `loops: 1..4`), `POST /v1/completions`.
 
 ## Licensing
 

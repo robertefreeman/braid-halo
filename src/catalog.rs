@@ -212,6 +212,40 @@ pub fn catalog_entry(id: ModelId, profile: QuantProfile) -> CatalogEntry {
             ],
             license_note: "YuE2 Upstream License",
         },
+        (ModelId::Dory2, QuantProfile::Ms) => CatalogEntry {
+            id,
+            display_name: "Dory 2.0 4B (Looped Hybrid LLM)",
+            category: "llm",
+            description: "Hybrid NVFP4 g=16 + Q6A16 g=32 (near-lossless) + host-mmap BF16 embed, 1-4 elastic loops, 256K ctx",
+            profile,
+            hf_repo: "robrary/dory2-4b-nvfp4-q6-halo",
+            est_disk_gib: 2.95,
+            est_gtt_gib: 3.99,
+            required_files: &[
+                "dory2_ms.safetensors",
+                "dory2.embed.bf16",
+                "tokenizer.json",
+                "config.json",
+            ],
+            license_note: "OpenMDW License Agreement v1.1",
+        },
+        (ModelId::Dory2, QuantProfile::Hp) => CatalogEntry {
+            id,
+            display_name: "Dory 2.0 4B (Looped Hybrid LLM)",
+            category: "llm",
+            description: "Full W8A16 + host-mmap BF16 embed, 1-4 elastic loops, 256K ctx",
+            profile,
+            hf_repo: "robrary/dory2-4b-w8a16-halo",
+            est_disk_gib: 4.19,
+            est_gtt_gib: 5.19,
+            required_files: &[
+                "dory2_hp.safetensors",
+                "dory2.embed.bf16",
+                "tokenizer.json",
+                "config.json",
+            ],
+            license_note: "OpenMDW License Agreement v1.1",
+        },
     }
 }
 

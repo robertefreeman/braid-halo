@@ -4,6 +4,7 @@ use crate::downloader::{DownloadProgress, DownloadTracker};
 use crate::engines::breeze2::ffi::BreezeEngine;
 use crate::engines::breeze2::voices::VoiceStore;
 use crate::engines::ditto::pipeline::DittoEngine;
+use crate::engines::dory2::pipeline::Dory2Pipeline;
 use crate::engines::music::ace_pipeline::AcePipeline;
 use crate::engines::music::yue2_pipeline::Yue2Pipeline;
 use crate::engines::sam31::session::GpuRuntime as SamRuntime;
@@ -29,6 +30,7 @@ pub enum LoadedEngine {
     Yue2(Arc<StdMutex<Yue2Pipeline>>),
     Sfx(Arc<StdMutex<SfxPipeline>>),
     Ditto(Arc<DittoEngine>),
+    Dory2(Arc<StdMutex<Dory2Pipeline>>),
 }
 
 struct SlotState {
@@ -101,6 +103,7 @@ impl LoadedEngine {
             LoadedEngine::Yue2(a) => LoadedEngine::Yue2(a.clone()),
             LoadedEngine::Sfx(a) => LoadedEngine::Sfx(a.clone()),
             LoadedEngine::Ditto(a) => LoadedEngine::Ditto(a.clone()),
+            LoadedEngine::Dory2(a) => LoadedEngine::Dory2(a.clone()),
         }
     }
 }
@@ -400,6 +403,15 @@ impl ModelManager {
                     };
                     let engine = DittoEngine::load_with_tune(&dir, &dir, Some(&tune_path))?;
                     Ok(LoadedEngine::Ditto(Arc::new(engine)))
+                }
+                ModelId::Dory2 => {
+                    let pipe = Dory2Pipeline::load(
+                        &dir,
+                        limits.max_ctx,
+                        limits.default_loops,
+                        limits.kv_cache_mode.as_deref(),
+                    )?;
+                    Ok(LoadedEngine::Dory2(Arc::new(StdMutex::new(pipe))))
                 }
             }
         })

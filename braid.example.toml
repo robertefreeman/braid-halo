@@ -50,3 +50,12 @@ residency = "cold"
 max_duration_sec = 240.0
 default_steps = 8
 max_ctx = 8192
+
+[models.dory2]
+enabled = false
+profile = "ms"          # "ms" (Hybrid NVFP4_G16 + Q6A16_G32) | "hp" (W8A16)
+residency = "cold"
+[models.dory2.limits]
+default_loops = 2
+max_ctx = 32768
+kv_cache_mode = "last_loop"

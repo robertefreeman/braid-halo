@@ -159,3 +159,19 @@ Baseline: source-built **`0xShug0/audio.cpp` HIP** (`ggml`, `-DENGINE_HIP_STRIX_
 **Lossless Parity vs. `audio.cpp` HIP Golden:**
 - Component tests: HuBERT `cos = 0.999949–0.999953`, LMDM `cos = 0.999991`, LivePortrait render `cos = 0.999993` (`PSNR 56.83–57.13 dB` F32, `58.91 dB` U8).
 - End-to-end composited frames `{0, 50, 100, 200, 300, 393}`: **`cos = 0.999959–0.999966`**, **`PSNR = 51.04–51.79 dB`** (`max_px_diff = 13–15`). See [`docs/models/ditto.md`](models/ditto.md).
+
+---
+
+## 7. NVIDIA Dory 2.0 4B (`dory2` — Looped Hybrid LLM)
+
+Measured on `gfx1151` (`last_loop` KV cache, `128` generated tokens for decode, `2048` prompt tokens for peak prefill).
+
+| Engine / Profile | Disk (Weights + Embed) | Cold Load | `L=1` Decode | `L=2` Decode | `L=4` Decode | `2048`-tok Prefill (`L=1`) |
+|---|---:|---:|---:|---:|---:|---:|
+| **`braid-halo` `ms`** (`nvfp4_q6`: `NVFP4_G16 + Q6A16_G32`) | **`2.2 GiB + 768 MiB`** | **`604 ms`** | **`81.9 tok/s`** | **`57.5–59.1 tok/s`** (`92.1` PLD) | **`36.1–36.9 tok/s`** (`55.1` spec / `73.8` PLD) | **`3,062.9 tok/s`** (`668.7 ms`) |
+| **`braid-halo` `ms_legacy`** (`U4A16 + W8A16`) | `2.6 GiB + 768 MiB` | `647 ms` | `67.13 tok/s` | `47.68 tok/s` | `29.76 tok/s` | `2267.1 tok/s` |
+| **`braid-halo` `hp`** (`W8A16`) | `3.4 GiB + 768 MiB` | `743 ms` | `50.31 tok/s` | `35.56 tok/s` | `22.34 tok/s` | `2271.4 tok/s` |
+| **`braid-halo` `bf16`** (Unquantized reference) | `6.8 GiB + 768 MiB` | `1169 ms` | `27.16 tok/s` | `19.24 tok/s` | `12.10 tok/s` | `2517.9 tok/s` |
+| `llama.cpp` `Q4_K_M` (`nemotron-academia`, `gfx1151`) | — | — | `49.6 tok/s` | `34.2 tok/s` | `20.8 tok/s` | — |
+
+**Multi-Prompt Quality Gate (`eval_dory2.py`, 12 seq / 247 tok, `L=1/2/4`):** `ms` (`nvfp4_q6`) Mean KL `0.01847 / 0.01685 / 0.01733`, Top-1 match `97.17% / 96.36% / 95.95%`, PPL `7.05 / 7.04 / 7.07` (vs. BF16 `7.15 / 7.14 / 7.23`); PLD `L=2` `62.3–92.1 tok/s` (`1.06×–1.56×`), `loop_draft` `L=4` `48.8–55.1 tok/s` (`1.32×–1.49×`); Prefix Cache `4.55×–4.67×` TTFT speedup (`max_diff = 0.000e+00`). See [`docs/models/dory2.md`](models/dory2.md).

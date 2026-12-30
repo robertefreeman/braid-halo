@@ -154,6 +154,9 @@ async fn async_main() {
         .route("/v1/avatar/jobs/:id", get(routes::ditto::get_job).delete(routes::ditto::cancel_job))
         .route("/v1/avatar/jobs/:id/stream", get(routes::ditto::stream_job))
         .route("/v1/avatar/jobs/:id/mp4", get(routes::ditto::get_job_mp4))
+        // Dory 2.0 4B Looped Hybrid LLM (OpenAI-compatible)
+        .route("/v1/chat/completions", post(routes::dory2::chat_completions))
+        .route("/v1/completions", post(routes::dory2::completions))
         .layer(middleware::from_fn_with_state(
             manager.config.clone(),
             optional_bearer_auth,

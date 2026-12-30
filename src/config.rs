@@ -11,16 +11,18 @@ pub enum ModelId {
     Yue2,
     Sfx,
     Ditto,
+    Dory2,
 }
 
 impl ModelId {
-    pub const ALL: [ModelId; 6] = [
+    pub const ALL: [ModelId; 7] = [
         ModelId::Sam31,
         ModelId::Breeze2,
         ModelId::Ace,
         ModelId::Yue2,
         ModelId::Sfx,
         ModelId::Ditto,
+        ModelId::Dory2,
     ];
 
     pub fn as_str(&self) -> &'static str {
@@ -31,6 +33,7 @@ impl ModelId {
             ModelId::Yue2 => "yue2",
             ModelId::Sfx => "sfx",
             ModelId::Ditto => "ditto",
+            ModelId::Dory2 => "dory2",
         }
     }
 
@@ -44,12 +47,15 @@ impl ModelId {
             "yue2" | "yue2-3b" | "yue2-ms" | "yue2-hp" => Some(ModelId::Yue2),
             "sfx" | "sa3" | "sound-effects" | "stable-audio-3-small-sfx" => Some(ModelId::Sfx),
             "ditto" | "ditto-talkinghead" | "avatar" => Some(ModelId::Ditto),
+            "dory2" | "dory2.0" | "dory2-4b" | "dory" | "nvidia-nemotron-labs-dory2.0-4b" => {
+                Some(ModelId::Dory2)
+            }
             _ => None,
         }
     }
 
     pub fn is_high_priority(&self) -> bool {
-        matches!(self, ModelId::Sam31 | ModelId::Breeze2 | ModelId::Sfx)
+        matches!(self, ModelId::Sam31 | ModelId::Breeze2 | ModelId::Sfx | ModelId::Dory2)
     }
 }
 
@@ -158,8 +164,12 @@ pub struct ModelLimits {
     pub enable_pcs: Option<bool>,
     /// Default diffusion / NAR steps (ACE DiT or YuE2 NAR)
     pub default_steps: Option<usize>,
-    /// Max AR context tokens (YuE2)
+    /// Max AR context tokens (YuE2, Dory 2.0)
     pub max_ctx: Option<i32>,
+    /// Default recurrent loop budget (1..4) for Dory 2.0
+    pub default_loops: Option<i32>,
+    /// KV cache mode ("last_loop" | "per_loop") for Dory 2.0
+    pub kv_cache_mode: Option<String>,
 }
 
 impl Default for ModelLimits {
@@ -171,6 +181,8 @@ impl Default for ModelLimits {
             enable_pcs: None,
             default_steps: None,
             max_ctx: None,
+            default_loops: None,
+            kv_cache_mode: None,
         }
     }
 }
@@ -301,6 +313,22 @@ impl Default for BraidConfig {
                     max_duration_sec: Some(120.0),
                     max_sessions: Some(4),
                     default_steps: Some(50),
+                    ..Default::default()
+                },
+            },
+        );
+        models.insert(
+            "dory2".to_string(),
+            ModelEntryConfig {
+                enabled: false,
+                profile: QuantProfile::Ms,
+                residency: Residency::Cold,
+                evict_after_sec: None,
+                local_dir: None,
+                limits: ModelLimits {
+                    max_ctx: Some(32768),
+                    default_loops: Some(2),
+                    kv_cache_mode: Some("last_loop".to_string()),
                     ..Default::default()
                 },
             },
