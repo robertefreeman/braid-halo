@@ -1379,79 +1379,6 @@ __global__ __launch_bounds__(32) void gqa_prefill_causal_kernel(
     }
 }
 
-__global__ __launch_bounds__(32) void gqa_prefill_causal_dev_kernel(
-    const hip_bfloat16* __restrict__ q,
-    const hip_bfloat16* __restrict__ k_cache,
-    const hip_bfloat16* __restrict__ v_cache,
-    hip_bfloat16* __restrict__ out,
-    const int32_t* __restrict__ pos0_dev, int n_tokens, int max_seq) {
-    const int t = blockIdx.x;
-    const int kvh = blockIdx.y;
-    const int lane = threadIdx.x;
-    if (t >= n_tokens || kvh >= 8) return;
-
-    const int limit = *pos0_dev + t + 1;
-    constexpr float kScaleLog2E = 0.08838834764831845f * 1.4426950408889634f;
-
-    float qf[3][4];
-    float acc[3][4];
-    float m[3] = {-1.0e30f, -1.0e30f, -1.0e30f};
-    float l[3] = {0.0f, 0.0f, 0.0f};
-
-    const uint2* q4 = reinterpret_cast<const uint2*>(q + static_cast<size_t>(t) * 24 * 128);
-    #pragma unroll
-    for (int g = 0; g < 3; ++g) {
-        const int head = kvh * 3 + g;
-        const uint2 qp = q4[head * 32 + lane];
-        const hip_bfloat16* qh = reinterpret_cast<const hip_bfloat16*>(&qp);
-        #pragma unroll
-        for (int u = 0; u < 4; ++u) {
-            qf[g][u] = bf16f(qh[u]) * kScaleLog2E;
-            acc[g][u] = 0.0f;
-        }
-    }
-
-    const uint2* k4 = reinterpret_cast<const uint2*>(k_cache) + static_cast<size_t>(kvh) * max_seq * 32;
-    const uint2* v4 = reinterpret_cast<const uint2*>(v_cache) + static_cast<size_t>(kvh) * max_seq * 32;
-
-    for (int s = 0; s < limit; ++s) {
-        const size_t idx4 = static_cast<size_t>(s) * 32 + lane;
-        const uint2 kp = k4[idx4];
-        const uint2 vp = v4[idx4];
-        const hip_bfloat16* kh = reinterpret_cast<const hip_bfloat16*>(&kp);
-        const hip_bfloat16* vh = reinterpret_cast<const hip_bfloat16*>(&vp);
-        float kf[4], vf[4];
-        #pragma unroll
-        for (int u = 0; u < 4; ++u) {
-            kf[u] = bf16f(kh[u]);
-            vf[u] = bf16f(vh[u]);
-        }
-        #pragma unroll
-        for (int g = 0; g < 3; ++g) {
-            float dot = 0.0f;
-            #pragma unroll
-            for (int u = 0; u < 4; ++u) dot = fmaf(qf[g][u], kf[u], dot);
-            dot = wave_sum(dot);
-            const float nm = fmaxf(m[g], dot);
-            const float os = exp2f(m[g] - nm);
-            const float ns = exp2f(dot - nm);
-            #pragma unroll
-            for (int u = 0; u < 4; ++u) acc[g][u] = fmaf(ns, vf[u], acc[g][u] * os);
-            l[g] = l[g] * os + ns;
-            m[g] = nm;
-        }
-    }
-
-    #pragma unroll
-    for (int g = 0; g < 3; ++g) {
-        const int head = kvh * 3 + g;
-        hip_bfloat16* out_row = out + (static_cast<size_t>(t) * 24 + head) * 128 + lane * 4;
-        const float inv_l = l[g] > 0.0f ? (1.0f / l[g]) : 0.0f;
-        #pragma unroll
-        for (int u = 0; u < 4; ++u) out_row[u] = hip_bfloat16(acc[g][u] * inv_l);
-    }
-}
-
 template <int Epilogue>
 __device__ __forceinline__ void dummy_unused_guard() {}
 
@@ -2430,10 +2357,191 @@ void launch_gqa_prefill_causal(const hip_bfloat16* q, const hip_bfloat16* k_cach
     }
 }
 
+// Device-position variant of gqa_prefill_wmma_causal_kernel: identical body,
+// except pos0 is read from device memory (graph-captured spec verify updates
+// d_pos before launch, so a host pos0 would be baked as 0 at capture time).
+// Used only for verify M = 2..4; the 64-row tile handles n_tokens < kFaBR via
+// the q_row_self / q_row guards and zero-filled q_frag, exactly as on the
+// host path.
+__global__ __launch_bounds__(128) void gqa_prefill_wmma_causal_dev_kernel(
+    const hip_bfloat16* __restrict__ q,
+    const hip_bfloat16* __restrict__ k_cache,
+    const hip_bfloat16* __restrict__ v_cache,
+    hip_bfloat16* __restrict__ out,
+    const int32_t* __restrict__ pos0_dev, int n_tokens, int max_seq) {
+    const int pos0 = *pos0_dev;
+    const int q_blk = blockIdx.x;
+    const int qh = blockIdx.y;
+    const int kvh = qh / 3;
+    const int tid = threadIdx.x;
+    const int warp_id = tid >> 5;
+    const int lane_id = tid & 31;
+    const int lane_m16 = lane_id & 15;
+    const int half_id = lane_id >> 4;
+
+    const int q_row_self = q_blk * kFaBR + warp_id * 16 + lane_m16;
+    d2_bf16x16 q_frag[8];
+    if (q_row_self < n_tokens) {
+        const d2_bf16x16* q_ptr = reinterpret_cast<const d2_bf16x16*>(
+            q + (static_cast<size_t>(q_row_self) * 24 + qh) * 128);
+        #pragma unroll
+        for (int c = 0; c < 8; ++c) q_frag[c] = q_ptr[c];
+    } else {
+        #pragma unroll
+        for (int c = 0; c < 8; ++c) {
+            #pragma unroll
+            for (int d = 0; d < 16; ++d) q_frag[c][d] = 0;
+        }
+    }
+
+    __shared__ short lds_K[kFaBC][kFaPadK];
+    __shared__ short lds_VT[128][kFaPadV];
+    __shared__ short lds_P[4][16 * kFaPadV];
+
+    d2_f32x8 o_acc[8];
+    #pragma unroll
+    for (int d = 0; d < 8; ++d) o_acc[d] = {0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f};
+
+    float m_row[8];
+    float l_row[8];
+    #pragma unroll
+    for (int r = 0; r < 8; ++r) {
+        m_row[r] = -1.0e30f;
+        l_row[r] = 0.0f;
+    }
+
+    constexpr float kScaleLog2 = 0.08838834764831845f * 1.4426950408889634f;
+    const int q_block_end = ((q_blk + 1) * kFaBR < n_tokens) ? ((q_blk + 1) * kFaBR) : n_tokens;
+    const int max_k = pos0 + q_block_end;
+    const int num_kv_blocks = (max_k + kFaBC - 1) / kFaBC;
+    const int q_abs_start = pos0 + q_blk * kFaBR;
+
+    const hip_bfloat16* k_base = k_cache + static_cast<size_t>(kvh) * max_seq * 128;
+    const hip_bfloat16* v_base = v_cache + static_cast<size_t>(kvh) * max_seq * 128;
+
+    for (int kv_blk = 0; kv_blk < num_kv_blocks; ++kv_blk) {
+        const int kv_local = tid >> 1;
+        const int half_row = tid & 1;
+        const int k_global = kv_blk * kFaBC + kv_local;
+
+        if (k_global < max_k) {
+            const uint4* k_u4 = reinterpret_cast<const uint4*>(k_base + static_cast<size_t>(k_global) * 128);
+            const uint4* v_u4 = reinterpret_cast<const uint4*>(v_base + static_cast<size_t>(k_global) * 128);
+            #pragma unroll
+            for (int t = 0; t < 8; ++t) {
+                const int u4_idx = half_row * 8 + t;
+                const uint4 ku = k_u4[u4_idx];
+                const uint4 vu = v_u4[u4_idx];
+                uint2* k_lds_u2 = reinterpret_cast<uint2*>(&lds_K[kv_local][u4_idx * 8]);
+                k_lds_u2[0] = uint2{ku.x, ku.y};
+                k_lds_u2[1] = uint2{ku.z, ku.w};
+                const short* vs = reinterpret_cast<const short*>(&vu);
+                #pragma unroll
+                for (int d = 0; d < 8; ++d) lds_VT[u4_idx * 8 + d][kv_local] = vs[d];
+            }
+        } else {
+            #pragma unroll
+            for (int t = 0; t < 8; ++t) {
+                const int u4_idx = half_row * 8 + t;
+                uint2* k_lds_u2 = reinterpret_cast<uint2*>(&lds_K[kv_local][u4_idx * 8]);
+                k_lds_u2[0] = uint2{0u, 0u};
+                k_lds_u2[1] = uint2{0u, 0u};
+                #pragma unroll
+                for (int d = 0; d < 8; ++d) lds_VT[u4_idx * 8 + d][kv_local] = 0;
+            }
+        }
+        __syncthreads();
+
+        d2_f32x8 s_acc[4];
+        #pragma unroll
+        for (int n_t = 0; n_t < 4; ++n_t) s_acc[n_t] = {0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f};
+
+        #pragma unroll
+        for (int n_t = 0; n_t < 4; ++n_t) {
+            const int k_row = n_t * 16 + lane_m16;
+            #pragma unroll
+            for (int c = 0; c < 8; ++c) {
+                d2_bf16x16 k_frag = *reinterpret_cast<const d2_bf16x16*>(&lds_K[k_row][c * 16]);
+                s_acc[n_t] = __builtin_amdgcn_wmma_f32_16x16x16_bf16_w32(q_frag[c], k_frag, s_acc[n_t]);
+            }
+        }
+
+        const bool fast_causal = (kv_blk * kFaBC + kFaBC - 1 <= q_abs_start);
+        if (fast_causal) {
+            #pragma unroll
+            for (int n_t = 0; n_t < 4; ++n_t) {
+                #pragma unroll
+                for (int r = 0; r < 8; ++r) s_acc[n_t][r] *= kScaleLog2;
+            }
+        } else {
+            #pragma unroll
+            for (int n_t = 0; n_t < 4; ++n_t) {
+                const int col_global = kv_blk * kFaBC + n_t * 16 + lane_m16;
+                #pragma unroll
+                for (int r = 0; r < 8; ++r) {
+                    const int q_abs = q_abs_start + warp_id * 16 + half_id + r * 2;
+                    const bool ok = (col_global <= q_abs && col_global < max_k);
+                    s_acc[n_t][r] = ok ? (s_acc[n_t][r] * kScaleLog2) : -1.0e30f;
+                }
+            }
+        }
+
+        #pragma unroll
+        for (int r = 0; r < 8; ++r) {
+            const float m_loc = fmaxf(fmaxf(s_acc[0][r], s_acc[1][r]), fmaxf(s_acc[2][r], s_acc[3][r]));
+            const float m_blk = half_wave_max(m_loc);
+            const float m_new = fmaxf(m_row[r], m_blk);
+            const float alpha = exp2f(m_row[r] - m_new);
+
+            #pragma unroll
+            for (int d = 0; d < 8; ++d) o_acc[d][r] *= alpha;
+
+            const float p0 = exp2f(s_acc[0][r] - m_new);
+            const float p1 = exp2f(s_acc[1][r] - m_new);
+            const float p2 = exp2f(s_acc[2][r] - m_new);
+            const float p3 = exp2f(s_acc[3][r] - m_new);
+
+            l_row[r] = l_row[r] * alpha + half_wave_sum(p0 + p1 + p2 + p3);
+            m_row[r] = m_new;
+
+            const int p_row = half_id + r * 2;
+            lds_P[warp_id][p_row * kFaPadV + 0 * 16 + lane_m16] = f32_to_bf16_bits(p0);
+            lds_P[warp_id][p_row * kFaPadV + 1 * 16 + lane_m16] = f32_to_bf16_bits(p1);
+            lds_P[warp_id][p_row * kFaPadV + 2 * 16 + lane_m16] = f32_to_bf16_bits(p2);
+            lds_P[warp_id][p_row * kFaPadV + 3 * 16 + lane_m16] = f32_to_bf16_bits(p3);
+        }
+        asm volatile("" ::: "memory");
+
+        #pragma unroll
+        for (int c_kv = 0; c_kv < 4; ++c_kv) {
+            d2_bf16x16 p_frag = *reinterpret_cast<const d2_bf16x16*>(&lds_P[warp_id][lane_m16 * kFaPadV + c_kv * 16]);
+            #pragma unroll
+            for (int d_t = 0; d_t < 8; ++d_t) {
+                const int v_col = d_t * 16 + lane_m16;
+                d2_bf16x16 v_frag = *reinterpret_cast<const d2_bf16x16*>(&lds_VT[v_col][c_kv * 16]);
+                o_acc[d_t] = __builtin_amdgcn_wmma_f32_16x16x16_bf16_w32(p_frag, v_frag, o_acc[d_t]);
+            }
+        }
+        __syncthreads();
+    }
+
+    #pragma unroll
+    for (int r = 0; r < 8; ++r) {
+        const int q_row = q_blk * kFaBR + warp_id * 16 + half_id + r * 2;
+        if (q_row >= n_tokens) continue;
+        const float inv_l = (l_row[r] > 0.0f) ? (1.0f / l_row[r]) : 0.0f;
+        hip_bfloat16* out_ptr = out + (static_cast<size_t>(q_row) * 24 + qh) * 128;
+        #pragma unroll
+        for (int d_t = 0; d_t < 8; ++d_t) {
+            out_ptr[d_t * 16 + lane_m16] = hip_bfloat16(o_acc[d_t][r] * inv_l);
+        }
+    }
+}
+
 void launch_gqa_prefill_causal_dev(const hip_bfloat16* q, const hip_bfloat16* k_cache,
                                    const hip_bfloat16* v_cache, hip_bfloat16* out,
                                    const int32_t* pos0_dev, int n_tokens, int max_seq, hipStream_t stream) {
-    gqa_prefill_causal_dev_kernel<<<dim3(n_tokens, 8), dim3(32), 0, stream>>>(
+    gqa_prefill_wmma_causal_dev_kernel<<<dim3((n_tokens + kFaBR - 1) / kFaBR, 24), dim3(128), 0, stream>>>(
         q, k_cache, v_cache, out, pos0_dev, n_tokens, max_seq);
 }
 
