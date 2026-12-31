@@ -54,6 +54,16 @@ fn mark_cancelled(rec: &Arc<Mutex<DittoJobRecord>>) {
 }
 
 #[cfg(feature = "ditto-mp4")]
+const ENCODER_GONE: &str = "mp4 encoder thread closed";
+
+#[cfg(feature = "ditto-mp4")]
+enum Mp4EncodeMsg {
+    Frame(Vec<u8>),
+    Finish,
+    Cancel,
+}
+
+#[cfg(feature = "ditto-mp4")]
 const MAX_MP4_JOBS: usize = 8;
 /// Longest audio accepted for an MP4 job (3 minutes).
 #[cfg(feature = "ditto-mp4")]
@@ -615,23 +625,71 @@ pub(crate) async fn create_job(
                     if let Some(qp) = job.qp {
                         mp4_opts.qp = qp;
                     }
-                    let mut writer = Mp4Writer::new(mp4_opts, audio)?;
-                    engine.run_overlapped_pipeline_with_tap(
+                    let writer = Mp4Writer::new(mp4_opts, audio)?;
+                    // Encode on a dedicated thread so H.264 encoding overlaps GPU
+                    // rendering instead of stalling the frame-submitting thread.
+                    // The bounded, ordered queue preserves presentation order and
+                    // bounds backpressure to one queue depth of frames.
+                    let (enc_tx, enc_rx) =
+                        std::sync::mpsc::sync_channel::<Mp4EncodeMsg>(8);
+                    let enc_rec = rec.clone();
+                    let enc_handle = std::thread::spawn(move || -> Result<Option<Bytes>, String> {
+                        let mut writer = writer;
+                        while let Ok(msg) = enc_rx.recv() {
+                            match msg {
+                                Mp4EncodeMsg::Frame(rgb) => {
+                                    writer.push_rgb24(&rgb)?;
+                                    enc_rec
+                                        .lock()
+                                        .unwrap_or_else(|e| e.into_inner())
+                                        .frames_rendered = writer.frames_pushed();
+                                }
+                                Mp4EncodeMsg::Finish => {
+                                    return writer.finish().map(|bytes| Some(Bytes::from(bytes)));
+                                }
+                                Mp4EncodeMsg::Cancel => return Err(CANCELLED.into()),
+                            }
+                        }
+                        // Channel closed without Finish: the pipeline aborted;
+                        // drop the writer without producing an MP4.
+                        Err("mp4 encoder channel closed".into())
+                    });
+                    let enc_tx_finish = enc_tx.clone();
+                    // the closure takes its own handle: `cancel` is read again after the job ends
+                    let cancel = cancel.clone();
+                    let pipe_res = engine.run_overlapped_pipeline_with_tap(
                         &session,
                         &pcm16k,
                         &opts,
                         false,
                         None::<Arc<dyn Fn(usize, &[u8]) -> Result<(), String> + Send + Sync>>,
-                        |_, rgb| {
+                        move |_, rgb| {
                             if cancel.load(Ordering::Relaxed) {
+                                let _ = enc_tx.send(Mp4EncodeMsg::Cancel);
                                 return Err(CANCELLED.into());
                             }
-                            writer.push_rgb24(&rgb)?;
-                            rec.lock().unwrap().frames_rendered = writer.frames_pushed();
-                            Ok(())
+                            enc_tx
+                                .send(Mp4EncodeMsg::Frame(rgb))
+                                .map_err(|_| ENCODER_GONE.to_string())
                         },
-                    )?;
-                    return writer.finish().map(|bytes| Some(Bytes::from(bytes)));
+                    );
+                    return match pipe_res {
+                        Ok(_) => {
+                            let _ = enc_tx_finish.send(Mp4EncodeMsg::Finish);
+                            match enc_handle.join() {
+                                Ok(res) => res,
+                                Err(_) => Err("mp4 encoder thread panicked".into()),
+                            }
+                        }
+                        Err(e) => {
+                            let _ = enc_tx_finish.send(Mp4EncodeMsg::Cancel);
+                            match enc_handle.join() {
+                                // the send failed because the encoder died first: report why it died
+                                Ok(Err(cause)) if e == ENCODER_GONE => Err(cause),
+                                _ => Err(e),
+                            }
+                        }
+                    };
                 }
                 engine.run_overlapped_pipeline_with_tap(
                 &session,

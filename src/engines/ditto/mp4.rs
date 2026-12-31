@@ -17,6 +17,9 @@
 use rusty_aac::{AacEncoder, AacEncoderConfig};
 use rusty_h264_common::YuvFrame;
 use rusty_h264_encoder::{Encoder, EncoderConfig, Preset};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::thread::{self, JoinHandle};
 
 /// Encoder + muxer settings. `width`/`height` are the composited frame size;
 /// odd sizes are cropped by one pixel to satisfy 4:2:0.
@@ -71,7 +74,12 @@ pub struct Mp4Writer {
     keyframes: Vec<u32>,
     sps: Option<Vec<u8>>,
     pps: Option<Vec<u8>>,
-    audio: Mp4Audio,
+    audio_sample_rate: u32,
+    audio_channels: u16,
+    /// AAC encoding runs on its own thread from `new()` so it overlaps video
+    /// encoding instead of serialising after the H.264 flush in `finish()`.
+    aac: Option<JoinHandle<Result<(Vec<Vec<u8>>, Vec<u8>, u32, u32, u32), String>>>,
+    aac_stop: Arc<AtomicBool>,
     frames_pushed: usize,
 }
 
@@ -110,6 +118,16 @@ impl Mp4Writer {
         cfg.level_idc = 40;
         let enc = Encoder::new(cfg).map_err(|e| format!("h264 encoder init failed: {e}"))?;
 
+        // Start AAC now, on its own thread, so it overlaps the video encode
+        // (and, in a job, GPU rendering) instead of running serially in
+        // `finish()`. The encode loop is unchanged; only its timing moves.
+        let aac_stop = Arc::new(AtomicBool::new(false));
+        let aac_stop_t = aac_stop.clone();
+        let audio_sample_rate = audio.sample_rate;
+        let audio_channels = audio.channels;
+        let aac_bitrate = opts.aac_bitrate_bps;
+        let aac = thread::spawn(move || encode_aac(audio, aac_bitrate, &aac_stop_t));
+
         Ok(Self {
             opts,
             enc,
@@ -123,7 +141,10 @@ impl Mp4Writer {
             keyframes: Vec::new(),
             sps: None,
             pps: None,
-            audio,
+            audio_sample_rate,
+            audio_channels,
+            aac: Some(aac),
+            aac_stop,
             frames_pushed: 0,
         })
     }
@@ -196,21 +217,28 @@ impl Mp4Writer {
             .take()
             .ok_or_else(|| "h264 stream carried no PPS".to_string())?;
 
-        let (aac_samples, asc, priming, padding, bitrate) =
-            encode_aac(&self.audio, self.opts.aac_bitrate_bps)?;
+        let handle = self
+            .aac
+            .take()
+            .ok_or_else(|| "aac encode thread was already joined".to_string())?;
+        let (aac_samples, asc, priming, padding, bitrate) = match handle.join() {
+            Ok(Ok(res)) => res,
+            Ok(Err(e)) => return Err(e),
+            Err(_) => return Err("aac encode thread panicked".into()),
+        };
 
         let video = VideoTrack {
             width: self.width as u32,
             height: self.height as u32,
             fps: self.opts.fps,
-            samples: self.samples,
-            keyframes: self.keyframes,
+            samples: std::mem::take(&mut self.samples),
+            keyframes: std::mem::take(&mut self.keyframes),
             sps,
             pps,
         };
         let audio = AudioTrack {
-            sample_rate: self.audio.sample_rate,
-            channels: self.audio.channels,
+            sample_rate: self.audio_sample_rate,
+            channels: self.audio_channels,
             samples: aac_samples,
             asc,
             priming,
@@ -282,6 +310,18 @@ impl Mp4Writer {
         }
         self.video_bytes += cur.len();
         self.samples.push(std::mem::take(cur));
+    }
+}
+
+impl Drop for Mp4Writer {
+    fn drop(&mut self) {
+        // Dropped without `finish()` (e.g. a cancelled job): ask the AAC
+        // thread to stop at the next chunk instead of encoding the whole
+        // clip detached. `finish()` takes the handle first, so a joined
+        // thread is never signalled here.
+        if self.aac.is_some() {
+            self.aac_stop.store(true, Ordering::Relaxed);
+        }
     }
 }
 
@@ -411,8 +451,9 @@ fn rgb24_to_i420_bt709(
 // ---------------------------------------------------------------------------
 
 fn encode_aac(
-    audio: &Mp4Audio,
+    audio: Mp4Audio,
     bitrate_bps: Option<u32>,
+    stop: &AtomicBool,
 ) -> Result<(Vec<Vec<u8>>, Vec<u8>, u32, u32, u32), String> {
     let bitrate = bitrate_bps.unwrap_or(if audio.channels > 1 { 128_000 } else { 96_000 });
     let mut enc = AacEncoder::new(AacEncoderConfig {
@@ -423,6 +464,9 @@ fn encode_aac(
     enc.set_streaming(true);
     let mut samples = Vec::new();
     for chunk in audio.interleaved.chunks(4096 * usize::from(audio.channels)) {
+        if stop.load(Ordering::Relaxed) {
+            return Err("aac encode cancelled".into());
+        }
         enc.push_pcm(chunk, audio.channels, audio.sample_rate)
             .map_err(|e| format!("aac encode failed: {e}"))?;
         loop {
