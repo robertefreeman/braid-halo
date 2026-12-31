@@ -664,9 +664,11 @@ __global__ __launch_bounds__(128) void u4a16_g32_gemv_add_b2_1row_kernel(
     }
 }
 
-// Fast 2-row-per-warp U4A16 g=32 Gate+Up GEMV + SwiGLU (B=1):
-// Reads input x[cols] once into LDS (cols=1024 -> 2 KiB LDS!) and computes gate+up for 4 rows/block.
-// 4 warps/block = 4 rows/block, vectorized uint4 loads, zero redundant DRAM x-reads.
+// Fast U4A16 g=32 Gate+Up GEMV + SwiGLU (B=1):
+// Reads x directly from global (L1/L2-cached, as in w8a16_gate_up_swiglu_b1_kernel) and
+// computes gate+up for 4 rows/block. 4 warps/block = 4 rows/block, vectorized uint4 loads.
+// (Was LDS-staged: lane g read s_x[g*4 + widx], putting 16 lanes on 2 shared-memory banks
+// per load. Global reads keep the same lane->group mapping and accumulation order.)
 __global__ __launch_bounds__(128) void u4a16_g32_gate_up_swiglu_b1_kernel(
     const uint8_t* __restrict__ qw, const __half* __restrict__ scales, const __half* __restrict__ mins,
     const hip_bfloat16* __restrict__ x, hip_bfloat16* __restrict__ y,
@@ -674,14 +676,9 @@ __global__ __launch_bounds__(128) void u4a16_g32_gate_up_swiglu_b1_kernel(
     const int lane = threadIdx.x & 31;
     const int warp = threadIdx.x >> 5;
     const int row = blockIdx.x * 4 + warp;
-
-    __shared__ uint4 s_x[2048 / 8];  // 4 KiB LDS (covers cols=1024 and cols=2048!)
-    const int vec8 = cols >> 3;
-    const auto* x_vec = reinterpret_cast<const uint4*>(x);
-    for (int c = threadIdx.x; c < vec8; c += 128) s_x[c] = x_vec[c];
-    __syncthreads();
-
     if (row >= ffn) return;
+
+    const auto* x_vec = reinterpret_cast<const uint4*>(x);
     const int n_groups = cols >> 5;
     const uint4* wg = reinterpret_cast<const uint4*>(qw + static_cast<size_t>(row) * (cols >> 1));
     const uint4* wu = reinterpret_cast<const uint4*>(qw + static_cast<size_t>(ffn + row) * (cols >> 1));
@@ -698,7 +695,7 @@ __global__ __launch_bounds__(128) void u4a16_g32_gate_up_swiglu_b1_kernel(
         #pragma unroll
         for (int widx = 0; widx < 4; ++widx) {
             const uint32_t bg = wdg[widx], bu = wdu[widx];
-            const uint4 xv = s_x[g * 4 + widx];
+            const uint4 xv = x_vec[g * 4 + widx];
             const hip_bfloat16* xp = reinterpret_cast<const hip_bfloat16*>(&xv);
             #pragma unroll
             for (int j = 0; j < 4; ++j) {
@@ -1109,19 +1106,25 @@ __global__ void rmsnorm_kernel(const hip_bfloat16* __restrict__ x,
                                int rows, int cols, float eps) {
     const int row = blockIdx.x;
     if (row >= rows) return;
-    __shared__ float partial[256];
+    const int lane = threadIdx.x & 31;
+    const int warp = threadIdx.x >> 5;
+    __shared__ float wsum[8];  // one partial per warp (blockDim is 256 at every launch site)
     float sum = 0.0f;
     for (int c = threadIdx.x; c < cols; c += blockDim.x) {
         const float v = bf16f(x[static_cast<size_t>(row) * cols + c]);
         sum = fmaf(v, v, sum);
     }
-    partial[threadIdx.x] = sum;
+    // Warp-shuffle reduction + one barrier, instead of the 8-barrier shared halving tree.
+    // Per-thread partial sums are unchanged; only the cross-thread combine order differs
+    // (last-ulp difference in the row sum). Block is always 256 threads (8 warps).
+    sum = wave_sum(sum);
+    if (lane == 0) wsum[warp] = sum;
     __syncthreads();
-    for (unsigned int s = blockDim.x / 2; s; s >>= 1) {
-        if (threadIdx.x < s) partial[threadIdx.x] += partial[threadIdx.x + s];
-        __syncthreads();
+    if (threadIdx.x == 0) {
+        wsum[0] = wsum[0] + wsum[1] + wsum[2] + wsum[3] + wsum[4] + wsum[5] + wsum[6] + wsum[7];
     }
-    const float inv = rsqrtf(partial[0] / static_cast<float>(cols) + eps);
+    __syncthreads();
+    const float inv = rsqrtf(wsum[0] / static_cast<float>(cols) + eps);
     for (int c = threadIdx.x; c < cols; c += blockDim.x) {
         const size_t idx = static_cast<size_t>(row) * cols + c;
         y[idx] = hip_bfloat16(bf16f(x[idx]) * inv * bf16f(weight[c]));
