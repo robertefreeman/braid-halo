@@ -126,6 +126,9 @@ __global__ __launch_bounds__(128) void y2_u4a16_g32_gemv_add_1row_kernel(
     }
     acc = y2_wave_sum(acc);
     __shared__ float wsum[4];
+    // Zero-init so a 64-thread launch (2 warps) leaves wsum[2..4) at 0.
+    if (tid < 4) wsum[tid] = 0.0f;
+    __syncthreads();
     if (lane == 0) wsum[warp] = acc;
     __syncthreads();
     if (tid == 0) y[row] = hip_bfloat16(y2_bf16f(y[row]) + wsum[0] + wsum[1] + wsum[2] + wsum[3]);
@@ -1207,7 +1210,10 @@ struct HaloYue2Engine {
 
     int run_qlinear_gemv_add(const QLinear& q, const hip_bfloat16* x, hip_bfloat16* y) {
         if (q.is_u4) {
-            hipLaunchKernelGGL(y2_u4a16_g32_gemv_add_1row_kernel, dim3(q.rows), dim3(128), 0, stream,
+            // cols<=2048 => n_groups<=64, so 64 threads cover every group;
+            // threads 64..127 would do no work. Keep 128 for wider rows.
+            const int threads = (q.cols <= 2048) ? 64 : 128;
+            hipLaunchKernelGGL(y2_u4a16_g32_gemv_add_1row_kernel, dim3(q.rows), dim3(threads), 0, stream,
                                q.u4_qw, q.u4_sc, q.u4_mn, x, y, q.rows, q.cols);
         } else {
             hipLaunchKernelGGL(y2_w8a16_gemv_add_1row_kernel, dim3(q.rows), dim3(128), 0, stream,

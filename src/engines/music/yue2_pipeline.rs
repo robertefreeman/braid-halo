@@ -297,22 +297,21 @@ impl Yue2Pipeline {
 
         let mut pos: i32;
         if use_cot {
-            self.engine.set_vocab_range(0, VOCAB_SIZE as i32)?;
+            // ABC planning can never select ids >= MUSIC_START (they were
+            // masked host-side before), so restrict the lm_head to
+            // [0, MUSIC_START): bit-exact, 32853 fewer head rows per step.
+            self.engine.set_vocab_range(0, MUSIC_START)?;
             self.engine.prefill(&prefix)?;
             pos = prefix.len() as i32;
             let mut recent: Vec<usize> = Vec::new();
             for step in 0..2048usize {
-                self.engine.copy_logits(&mut self.logits_buf[..VOCAB_SIZE])?;
-                // Disallow MUSIC_START/CODEC during ABC
-                for id in (MUSIC_START as usize)..VOCAB_SIZE {
-                    self.logits_buf[id] = f32::NEG_INFINITY;
-                }
+                self.engine.copy_logits(&mut self.logits_buf[..MUSIC_START as usize])?;
                 if step < 32 {
                     self.logits_buf[ABC_END as usize] = f32::NEG_INFINITY;
                 }
                 let win_start = recent.len().saturating_sub(100);
                 let next = sample_top_k_top_p(
-                    &mut self.logits_buf[..VOCAB_SIZE],
+                    &mut self.logits_buf[..MUSIC_START as usize],
                     0.7,
                     30,
                     0.9,
