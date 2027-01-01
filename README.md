@@ -24,6 +24,7 @@ Today, Braid serves seven local models — **image segmentation**, **text-to-spe
 | **`sfx`** | **Braid Stable Audio 3 Small-SFX** (Sound Effects) | `FP16` T5Gemma + `0.5B` DiT (8-step) + `FP16` SAME-S | `FP16` (same) | `1.35 GiB` |
 | **`ditto`** | **Braid DITTO Talking-Head** (Avatar Video) | Lossless `FP16` HuBERT + 50-step LMDM + LivePortrait 3D Warp/SPADE (GTT-first) | `FP16` (same) | `1.65 GiB` |
 | **`dory2`** | **Braid Dory 2.0 4B** (Looped Hybrid LLM) | Hybrid `NVFP4_G16` + `Q6A16_G32` (near-lossless) + `BF16` host-mmap embed (`1–4` loops) | `W8A16` + `BF16` | `3.99 GiB` *(32K ctx)* |
+| **`dory2-abliterated`** | **Braid Dory 2.0 4B Abliterated** (refusals removed, off by default) | Same as `dory2` | `W8A16` + `BF16` | `3.99 GiB` *(32K ctx)* |
 
 ## Benchmarks on Strix Halo
 

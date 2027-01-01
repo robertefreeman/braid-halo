@@ -23,6 +23,15 @@ use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
 use uuid::Uuid;
 
+/// The request's `model` picks the weights: only the abliterated names select them,
+/// every other value (including none) stays on the standard `dory2`.
+fn requested_model(name: Option<&str>) -> ModelId {
+    match name.and_then(ModelId::from_str_loose) {
+        Some(ModelId::Dory2Abliterated) => ModelId::Dory2Abliterated,
+        _ => ModelId::Dory2,
+    }
+}
+
 #[derive(Deserialize)]
 pub struct StreamOptions {
     #[serde(default)]
@@ -146,16 +155,16 @@ pub async fn chat_completions(
     }
 
     let cfg = st.manager.config.read().await.clone();
-    let entry = cfg.model(ModelId::Dory2);
-    if !entry.enabled {
-        return err_resp(StatusCode::SERVICE_UNAVAILABLE, "model 'dory2' is disabled");
+    let id = requested_model(body.model.as_deref());
+    if !cfg.model(id).enabled {
+        return err_resp(StatusCode::SERVICE_UNAVAILABLE, format!("model '{id}' is disabled"));
     }
 
     let permit = match st.scheduler.acquire(Priority::High).await {
         Ok(p) => p,
         Err(e) => return err_resp(StatusCode::TOO_MANY_REQUESTS, e),
     };
-    let guard = match st.manager.acquire(ModelId::Dory2).await {
+    let guard = match st.manager.acquire(id).await {
         Ok(g) => g,
         Err(e) => return err_resp(StatusCode::SERVICE_UNAVAILABLE, e),
     };
@@ -217,7 +226,7 @@ pub async fn chat_completions(
         speculative: body.speculative,
     };
 
-    let model_name = body.model.unwrap_or_else(|| "dory2".to_string());
+    let model_name = body.model.unwrap_or_else(|| id.as_str().to_string());
     let chat_id = format!("chatcmpl-{}", Uuid::new_v4().simple());
     let created = unix_now() as u64;
     let stream = body.stream.unwrap_or(false);
@@ -419,15 +428,16 @@ pub async fn completions(
     }
 
     let cfg = st.manager.config.read().await.clone();
-    if !cfg.model(ModelId::Dory2).enabled {
-        return err_resp(StatusCode::SERVICE_UNAVAILABLE, "model 'dory2' is disabled");
+    let id = requested_model(body.model.as_deref());
+    if !cfg.model(id).enabled {
+        return err_resp(StatusCode::SERVICE_UNAVAILABLE, format!("model '{id}' is disabled"));
     }
 
     let permit = match st.scheduler.acquire(Priority::High).await {
         Ok(p) => p,
         Err(e) => return err_resp(StatusCode::TOO_MANY_REQUESTS, e),
     };
-    let guard = match st.manager.acquire(ModelId::Dory2).await {
+    let guard = match st.manager.acquire(id).await {
         Ok(g) => g,
         Err(e) => return err_resp(StatusCode::SERVICE_UNAVAILABLE, e),
     };
@@ -464,7 +474,7 @@ pub async fn completions(
         speculative: body.speculative,
     };
 
-    let model_name = body.model.unwrap_or_else(|| "dory2".to_string());
+    let model_name = body.model.unwrap_or_else(|| id.as_str().to_string());
     let cmpl_id = format!("cmpl-{}", Uuid::new_v4().simple());
     let created = unix_now() as u64;
     let stream = body.stream.unwrap_or(false);
@@ -569,4 +579,33 @@ pub async fn completions(
         .header("x-accel-buffering", "no")
         .body(Body::from_stream(ReceiverStream::new(rx)))
         .unwrap()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::BraidConfig;
+
+    #[test]
+    fn only_abliterated_names_select_the_abliterated_weights() {
+        assert_eq!(requested_model(None), ModelId::Dory2);
+        assert_eq!(requested_model(Some("dory2")), ModelId::Dory2);
+        assert_eq!(requested_model(Some("some-gateway-alias")), ModelId::Dory2);
+        assert_eq!(requested_model(Some("sam31")), ModelId::Dory2);
+        assert_eq!(requested_model(Some("Dory2-Abliterated")), ModelId::Dory2Abliterated);
+        assert_eq!(requested_model(Some("dory2-uncensored")), ModelId::Dory2Abliterated);
+    }
+
+    #[test]
+    fn existing_settings_gain_a_disabled_abliterated_entry() {
+        let mut cfg = BraidConfig::default();
+        cfg.models.remove("dory2-abliterated");
+        cfg.ensure_all_models();
+        let entry = cfg.model(ModelId::Dory2Abliterated);
+        assert!(!entry.enabled);
+        assert_eq!(entry.limits.default_loops, Some(2));
+        let text = toml::to_string(&cfg).unwrap();
+        let back: BraidConfig = toml::from_str(&text).unwrap();
+        assert!(back.models.contains_key("dory2-abliterated"));
+    }
 }

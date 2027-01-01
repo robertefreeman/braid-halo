@@ -404,7 +404,7 @@ impl ModelManager {
                     let engine = DittoEngine::load_with_tune(&dir, &dir, Some(&tune_path))?;
                     Ok(LoadedEngine::Ditto(Arc::new(engine)))
                 }
-                ModelId::Dory2 => {
+                ModelId::Dory2 | ModelId::Dory2Abliterated => {
                     let pipe = Dory2Pipeline::load(
                         &dir,
                         limits.max_ctx,

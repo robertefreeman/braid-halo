@@ -246,6 +246,40 @@ pub fn catalog_entry(id: ModelId, profile: QuantProfile) -> CatalogEntry {
             ],
             license_note: "OpenMDW License Agreement v1.1",
         },
+        (ModelId::Dory2Abliterated, QuantProfile::Ms) => CatalogEntry {
+            id,
+            display_name: "Dory 2.0 4B Abliterated (uncensored)",
+            category: "llm",
+            description: "Dory 2.0 4B with refusals removed. Hybrid NVFP4 g=16 + Q6A16 g=32 + host-mmap BF16 embed, 1-4 elastic loops",
+            profile,
+            hf_repo: "robrary/dory2-abliterated-nvfp4-q6-halo",
+            est_disk_gib: 2.95,
+            est_gtt_gib: 3.99,
+            required_files: &[
+                "dory2_ms.safetensors",
+                "dory2.embed.bf16",
+                "tokenizer.json",
+                "config.json",
+            ],
+            license_note: "OpenMDW License Agreement v1.1",
+        },
+        (ModelId::Dory2Abliterated, QuantProfile::Hp) => CatalogEntry {
+            id,
+            display_name: "Dory 2.0 4B Abliterated (uncensored)",
+            category: "llm",
+            description: "Dory 2.0 4B with refusals removed. Full W8A16 + host-mmap BF16 embed, 1-4 elastic loops",
+            profile,
+            hf_repo: "robrary/dory2-abliterated-w8a16-halo",
+            est_disk_gib: 4.19,
+            est_gtt_gib: 5.19,
+            required_files: &[
+                "dory2_hp.safetensors",
+                "dory2.embed.bf16",
+                "tokenizer.json",
+                "config.json",
+            ],
+            license_note: "OpenMDW License Agreement v1.1",
+        },
     }
 }
 

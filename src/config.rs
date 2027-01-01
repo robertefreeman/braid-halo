@@ -12,10 +12,13 @@ pub enum ModelId {
     Sfx,
     Ditto,
     Dory2,
+    /// Dory 2.0 with refusals removed; same engine, separate weights.
+    #[serde(rename = "dory2-abliterated")]
+    Dory2Abliterated,
 }
 
 impl ModelId {
-    pub const ALL: [ModelId; 7] = [
+    pub const ALL: [ModelId; 8] = [
         ModelId::Sam31,
         ModelId::Breeze2,
         ModelId::Ace,
@@ -23,6 +26,7 @@ impl ModelId {
         ModelId::Sfx,
         ModelId::Ditto,
         ModelId::Dory2,
+        ModelId::Dory2Abliterated,
     ];
 
     pub fn as_str(&self) -> &'static str {
@@ -34,6 +38,7 @@ impl ModelId {
             ModelId::Sfx => "sfx",
             ModelId::Ditto => "ditto",
             ModelId::Dory2 => "dory2",
+            ModelId::Dory2Abliterated => "dory2-abliterated",
         }
     }
 
@@ -50,12 +55,22 @@ impl ModelId {
             "dory2" | "dory2.0" | "dory2-4b" | "dory" | "nvidia-nemotron-labs-dory2.0-4b" => {
                 Some(ModelId::Dory2)
             }
+            "dory2-abliterated" | "dory-abliterated" | "dory2-uncensored" => {
+                Some(ModelId::Dory2Abliterated)
+            }
             _ => None,
         }
     }
 
     pub fn is_high_priority(&self) -> bool {
-        matches!(self, ModelId::Sam31 | ModelId::Breeze2 | ModelId::Sfx | ModelId::Dory2)
+        matches!(
+            self,
+            ModelId::Sam31
+                | ModelId::Breeze2
+                | ModelId::Sfx
+                | ModelId::Dory2
+                | ModelId::Dory2Abliterated
+        )
     }
 }
 
@@ -333,6 +348,8 @@ impl Default for BraidConfig {
                 },
             },
         );
+        let dory2 = models["dory2"].clone();
+        models.insert("dory2-abliterated".to_string(), dory2);
         Self {
             server: ServerConfig::default(),
             scheduler: SchedulerConfig::default(),

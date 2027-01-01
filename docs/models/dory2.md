@@ -73,6 +73,7 @@ docker compose build
 ## OpenAI-Compatible API Usage & Runtime Features
 
 - **Elastic Loop Depth (`loops`):** `1..4` per request (default `2`).
+- **Abliterated variant (`dory2-abliterated`):** the same engine with refusals removed, as a second model that is off by default. Enable it in the web page, then send `"model": "dory2-abliterated"`; any other `model` value uses standard `dory2`. Weights: `robrary/dory2-abliterated-nvfp4-q6-halo` (`ms`) and `robrary/dory2-abliterated-w8a16-halo` (`hp`), converted from `javiermtinez/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16-abliterated`. Keep it behind authentication.
 - **Self-Speculative Hybrid Decoding (`speculative`):** Set `"speculative": true` (default when `temperature == 0.0`). On each step, **Prompt/N-gram Lookup Drafting (PLD)** scans the trailing context (`n = 4, 3, 2`) on CPU and verifies up to `K=3` matched tokens in one `verify_graphs[L][M]` pass (works at `L=1..4` with zero slowdown on misses). On PLD misses, `L >= 3` falls back to `loop_draft` (`L=1` draft → `L` verify) while `L <= 2` uses 4-byte-D2H `decode_greedy`.
 - **Host LRU Hybrid Prefix Cache:** Automatically caches up to `4` full KV + GDP + Conv1D prefix states on host RAM across requests/turns and restores matching prefixes in `O(1)` GPU upload.
 - **Persistent `hipBLASLt` Tune Cache:** Set `DORY2_TUNE_CACHE=/data/dory2_tune.bin` to persist top-8 prefill GEMM algorithm selections across restarts.
