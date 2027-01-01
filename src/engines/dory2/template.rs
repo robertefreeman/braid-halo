@@ -258,12 +258,36 @@ pub fn render_chat_prompt(
     out
 }
 
+/// Whether the request's tool schema declares `param` of `function` as a string.
+fn is_string_param(tools: &[Value], function: &str, param: &str) -> bool {
+    tools
+        .iter()
+        .map(|t| t.get("function").unwrap_or(t))
+        .find(|f| f.get("name").and_then(Value::as_str) == Some(function))
+        .and_then(|f| f.pointer("/parameters/properties")?.get(param)?.get("type"))
+        .is_some_and(|ty| match ty {
+            Value::String(s) => s == "string",
+            Value::Array(a) => a.iter().any(|x| x == "string"),
+            _ => false,
+        })
+}
+
+/// A declared string keeps its text exactly, minus the one newline the format puts on each side.
+/// Anything else is read as JSON when it parses.
+fn parameter_value(raw: &str, is_string: bool) -> Value {
+    let text = raw.strip_prefix('\n').unwrap_or(raw);
+    let text = text.strip_suffix('\n').unwrap_or(text);
+    if is_string {
+        return json!(text);
+    }
+    serde_json::from_str::<Value>(text.trim()).unwrap_or_else(|_| json!(text))
+}
+
 /// Parse `<tool_call><function=NAME><parameter=K>V</parameter></function></tool_call>` blocks.
-pub fn extract_tool_calls(text: &str) -> (String, Vec<ParsedToolCall>) {
+pub fn extract_tool_calls(text: &str, tools: &[Value]) -> (String, Vec<ParsedToolCall>) {
     let mut calls = Vec::new();
     let mut cleaned = String::new();
     let mut rest = text;
-    let mut idx = 0usize;
 
     while let Some(start) = rest.find("<tool_call>") {
         cleaned.push_str(&rest[..start]);
@@ -288,15 +312,14 @@ pub fn extract_tool_calls(text: &str) -> (String, Vec<ParsedToolCall>) {
                     let pname = pa[..pgt].trim().to_string();
                     let pbody = &pa[pgt + 1..];
                     let Some(pend) = pbody.find("</parameter>") else { break };
-                    let pval_raw = pbody[..pend].trim();
-                    let pval = serde_json::from_str::<Value>(pval_raw)
-                        .unwrap_or_else(|_| json!(pval_raw));
+                    let pval =
+                        parameter_value(&pbody[..pend], is_string_param(tools, &fname, &pname));
                     args.insert(pname, pval);
                     prem = &pbody[pend + "</parameter>".len()..];
                 }
-                idx += 1;
                 calls.push(ParsedToolCall {
-                    id: format!("call_dory2_{idx}"),
+                    // Unique across turns: clients pair tool results with calls by id.
+                    id: format!("call_{}", uuid::Uuid::new_v4().simple()),
                     kind: "function".to_string(),
                     function: ParsedFunctionCall {
                         name: fname,
@@ -315,6 +338,7 @@ pub fn extract_tool_calls(text: &str) -> (String, Vec<ParsedToolCall>) {
 pub fn parse_assistant_output(
     raw: &str,
     started_in_thinking: bool,
+    tools: &[Value],
 ) -> (Option<String>, String, Vec<ParsedToolCall>) {
     let (reasoning, body) = if started_in_thinking {
         if let Some(end_idx) = raw.find("</think>") {
@@ -338,8 +362,67 @@ pub fn parse_assistant_output(
         (None, raw.to_string())
     };
 
-    let (clean_content, tool_calls) = extract_tool_calls(&body);
+    let (clean_content, tool_calls) = extract_tool_calls(&body, tools);
     (reasoning, clean_content, tool_calls)
+}
+
+const CALL_OPEN: &str = "<tool_call>";
+const CALL_CLOSE: &str = "</tool_call>";
+
+/// Streaming counterpart of `extract_tool_calls`: passes content through, holds back anything
+/// that may be a tool call and returns it parsed. Without tools in the request it does nothing.
+pub struct ToolCallStreamFilter {
+    tools: Vec<Value>,
+    pending: String,
+}
+
+impl ToolCallStreamFilter {
+    pub fn new(tools: Vec<Value>) -> Self {
+        Self {
+            tools,
+            pending: String::new(),
+        }
+    }
+
+    /// Push a content delta, returning `(content_delta, completed_tool_calls)`.
+    pub fn push(&mut self, delta: &str) -> (String, Vec<ParsedToolCall>) {
+        let mut content = String::new();
+        let mut calls = Vec::new();
+        if self.tools.is_empty() {
+            return (delta.to_string(), calls);
+        }
+        self.pending.push_str(delta);
+        while let Some(start) = self.pending.find(CALL_OPEN) {
+            // Whitespace that only separates text from a call is not content.
+            content.push_str(self.pending[..start].trim_end());
+            self.pending.drain(..start);
+            let Some(close) = self.pending.find(CALL_CLOSE) else {
+                return (content, calls);
+            };
+            let end = close + CALL_CLOSE.len();
+            calls.extend(extract_tool_calls(&self.pending[..end], &self.tools).1);
+            self.pending.drain(..end);
+        }
+        // Keep back trailing whitespace and a partly received opening tag.
+        let partial = (1..CALL_OPEN.len())
+            .rev()
+            .find(|&n| self.pending.ends_with(&CALL_OPEN[..n]))
+            .unwrap_or(0);
+        let ready = self.pending[..self.pending.len() - partial].trim_end().len();
+        content.push_str(&self.pending[..ready]);
+        self.pending.drain(..ready);
+        (content, calls)
+    }
+
+    /// Text still held when generation ends, such as a call cut off by the token limit.
+    pub fn flush(&mut self) -> String {
+        let rest = std::mem::take(&mut self.pending);
+        if rest.trim().is_empty() {
+            String::new()
+        } else {
+            rest
+        }
+    }
 }
 
 /// Incremental streaming splitter for `<think>` vs `content`.
@@ -439,11 +522,72 @@ mod tests {
     #[test]
     fn parses_thinking_and_tool_calls() {
         let raw = "Step 1</think>I'll check.\n<tool_call>\n<function=get_weather>\n<parameter=city>\nNYC\n</parameter>\n</function>\n</tool_call>";
-        let (r, c, tcs) = parse_assistant_output(raw, true);
+        let (r, c, tcs) = parse_assistant_output(raw, true, &[]);
         assert_eq!(r.as_deref(), Some("Step 1"));
         assert_eq!(c, "I'll check.");
         assert_eq!(tcs.len(), 1);
         assert_eq!(tcs[0].function.name, "get_weather");
         assert!(tcs[0].function.arguments.contains("NYC"));
+    }
+
+    fn edit_tools() -> Vec<Value> {
+        vec![json!({"type": "function", "function": {"name": "write_file", "parameters": {
+            "type": "object", "properties": {
+                "path": {"type": "string"}, "content": {"type": "string"}, "limit": {"type": "integer"}}}}})]
+    }
+
+    const TWO_CALLS: &str = "Writing it.\n\n<tool_call>\n<function=write_file>\n<parameter=path>\na.json\n</parameter>\n<parameter=content>\n    {\"a\": 1}\n\n</parameter>\n<parameter=limit>\n5\n</parameter>\n</function>\n</tool_call>\n<tool_call>\n<function=write_file>\n<parameter=path>\nb\n</parameter>\n</function>\n</tool_call>\n";
+
+    fn run_filter(pieces: &[&str]) -> (String, Vec<ParsedToolCall>) {
+        let mut filter = ToolCallStreamFilter::new(edit_tools());
+        let mut content = String::new();
+        let mut calls = Vec::new();
+        for piece in pieces {
+            let (text, mut done) = filter.push(piece);
+            content.push_str(&text);
+            calls.append(&mut done);
+        }
+        content.push_str(&filter.flush());
+        (content, calls)
+    }
+
+    #[test]
+    fn string_parameters_keep_indentation_and_json_text() {
+        let (_, calls) = extract_tool_calls(TWO_CALLS, &edit_tools());
+        let args: Value = serde_json::from_str(&calls[0].function.arguments).unwrap();
+        assert_eq!(args["content"], json!("    {\"a\": 1}\n"));
+        assert_eq!(args["limit"], json!(5));
+        assert_eq!(args["path"], json!("a.json"));
+        assert_ne!(calls[0].id, calls[1].id);
+    }
+
+    #[test]
+    fn streamed_tool_calls_match_however_the_text_is_split() {
+        let (want_content, want) = extract_tool_calls(TWO_CALLS, &edit_tools());
+        let mut splits: Vec<Vec<&str>> = (0..=TWO_CALLS.len())
+            .map(|i| vec![&TWO_CALLS[..i], &TWO_CALLS[i..]])
+            .collect();
+        splits.push((0..TWO_CALLS.len()).map(|i| &TWO_CALLS[i..=i]).collect());
+        for pieces in splits {
+            let (content, calls) = run_filter(&pieces);
+            assert_eq!(content, want_content, "{pieces:?}");
+            assert_eq!(calls.len(), 2, "{pieces:?}");
+            for (got, want) in calls.iter().zip(&want) {
+                assert_eq!(got.function.name, want.function.name);
+                assert_eq!(got.function.arguments, want.function.arguments);
+            }
+        }
+    }
+
+    #[test]
+    fn streamed_text_is_untouched_without_a_call() {
+        let text = "Use a <tool tag, then a <b>bold</b> one.\n\nDone <tool_";
+        let pieces: Vec<&str> = (0..text.len()).map(|i| &text[i..=i]).collect();
+        assert_eq!(run_filter(&pieces).0, text);
+        let mut off = ToolCallStreamFilter::new(Vec::new());
+        assert_eq!(off.push(TWO_CALLS).0, TWO_CALLS);
+        let cut = "<tool_call>\n<function=write_file>\n<parameter=path>\nhalf";
+        let (content, calls) = run_filter(&[cut]);
+        assert_eq!((content.as_str(), calls.len()), (cut, 0));
     }
 }

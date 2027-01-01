@@ -4,7 +4,8 @@ use crate::config::ModelId;
 use crate::engines::dory2::pipeline::Dory2Request;
 use crate::engines::dory2::sampler::SamplingParams;
 use crate::engines::dory2::template::{
-    parse_assistant_output, render_chat_prompt, ChatMessage, TemplateOptions, ThinkStreamSplitter,
+    ParsedToolCall,
+    parse_assistant_output, render_chat_prompt, ChatMessage, TemplateOptions, ThinkStreamSplitter, ToolCallStreamFilter,
 };
 use crate::manager::LoadedEngine;
 use crate::scheduler::Priority;
@@ -131,6 +132,15 @@ fn err_resp(status: StatusCode, msg: impl Into<String>) -> Response {
         .into_response()
 }
 
+fn tool_call_delta(index: usize, call: &ParsedToolCall) -> Value {
+    json!({ "tool_calls": [{
+        "index": index,
+        "id": call.id,
+        "type": call.kind,
+        "function": call.function,
+    }] })
+}
+
 fn parse_stops(v: Option<&Value>) -> Vec<String> {
     match v {
         Some(Value::String(s)) => vec![s.clone()],
@@ -226,6 +236,7 @@ pub async fn chat_completions(
         speculative: body.speculative,
     };
 
+    let tools = body.tools.clone().unwrap_or_default();
     let model_name = body.model.unwrap_or_else(|| id.as_str().to_string());
     let chat_id = format!("chatcmpl-{}", Uuid::new_v4().simple());
     let created = unix_now() as u64;
@@ -244,7 +255,7 @@ pub async fn chat_completions(
         return match res {
             Ok(Ok((raw_text, m))) => {
                 let (reasoning, content, tool_calls) =
-                    parse_assistant_output(&raw_text, enable_thinking);
+                    parse_assistant_output(&raw_text, enable_thinking, &tools);
                 let finish_reason = if !tool_calls.is_empty() {
                     "tool_calls".to_string()
                 } else {
@@ -316,6 +327,18 @@ pub async fn chat_completions(
         }
 
         let mut splitter = ThinkStreamSplitter::new(enable_thinking);
+        let mut tool_filter = ToolCallStreamFilter::new(tools);
+        let mut call_count = 0usize;
+        // One chunk per delta: content text, or a whole tool call once it has been parsed.
+        let delta_chunk = |delta: Value| {
+            sse_bytes(&json!({
+                "id": chat_id,
+                "object": "chat.completion.chunk",
+                "created": created,
+                "model": model_name,
+                "choices": [{ "index": 0, "delta": delta, "finish_reason": null }]
+            }))
+        };
         let mut pipe = pipe_arc.lock().unwrap();
         let gen_res = pipe.generate_streaming(&req, |delta| {
             let (r_delta, c_delta) = splitter.push(delta);
@@ -331,15 +354,18 @@ pub async fn chat_completions(
                     return false;
                 }
             }
-            if !c_delta.is_empty() {
-                let ev = json!({
-                    "id": chat_id,
-                    "object": "chat.completion.chunk",
-                    "created": created,
-                    "model": model_name,
-                    "choices": [{ "index": 0, "delta": { "content": c_delta }, "finish_reason": null }]
-                });
-                if tx.blocking_send(Ok(sse_bytes(&ev))).is_err() {
+            let (text, calls) = tool_filter.push(&c_delta);
+            if !text.is_empty()
+                && tx
+                    .blocking_send(Ok(delta_chunk(json!({ "content": text }))))
+                    .is_err()
+            {
+                return false;
+            }
+            for call in calls {
+                let delta = tool_call_delta(call_count, &call);
+                call_count += 1;
+                if tx.blocking_send(Ok(delta_chunk(delta))).is_err() {
                     return false;
                 }
             }
@@ -359,22 +385,27 @@ pub async fn chat_completions(
                     });
                     let _ = tx.blocking_send(Ok(sse_bytes(&ev)));
                 }
-                if !c_rem.is_empty() {
-                    let ev = json!({
-                        "id": chat_id,
-                        "object": "chat.completion.chunk",
-                        "created": created,
-                        "model": model_name,
-                        "choices": [{ "index": 0, "delta": { "content": c_rem }, "finish_reason": null }]
-                    });
-                    let _ = tx.blocking_send(Ok(sse_bytes(&ev)));
+                let (mut text, calls) = tool_filter.push(&c_rem);
+                for call in calls {
+                    let delta = tool_call_delta(call_count, &call);
+                    call_count += 1;
+                    let _ = tx.blocking_send(Ok(delta_chunk(delta)));
                 }
+                text.push_str(&tool_filter.flush());
+                if !text.is_empty() {
+                    let _ = tx.blocking_send(Ok(delta_chunk(json!({ "content": text }))));
+                }
+                let finish_reason = if call_count > 0 {
+                    "tool_calls".to_string()
+                } else {
+                    m.finish_reason
+                };
                 let stop_chunk = json!({
                     "id": chat_id,
                     "object": "chat.completion.chunk",
                     "created": created,
                     "model": model_name,
-                    "choices": [{ "index": 0, "delta": {}, "finish_reason": m.finish_reason }]
+                    "choices": [{ "index": 0, "delta": {}, "finish_reason": finish_reason }]
                 });
                 let _ = tx.blocking_send(Ok(sse_bytes(&stop_chunk)));
                 if include_usage {
